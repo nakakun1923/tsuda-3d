@@ -26,6 +26,11 @@ html,body{margin:0}
 #tsuda .seg{flex:none}
 #tsuda .note{margin:0;font-size:12px;color:#fff;text-shadow:0 1px 5px rgba(10,25,45,.8);pointer-events:none!important}
 #tsuda .tag{position:absolute;left:0;top:0;padding:2px 9px;border-radius:5px;background:var(--panel);font-size:12.5px;font-weight:700;pointer-events:none;white-space:nowrap;opacity:0;transition:opacity .25s}
+#tsuda .veil{position:absolute;inset:0;background:#0b1420;opacity:0;pointer-events:none;transition:opacity .35s}
+#tsuda .veil.on{opacity:1}
+#tsuda.touring .row,#tsuda.touring .time{opacity:0;pointer-events:none!important}
+#tsuda .row,#tsuda .time{transition:opacity .3s}
+#tsuda.touring .note{font-size:15px;font-weight:700}
 #tsuda .stick{width:112px;height:112px;margin:0 0 4px 6px;border-radius:50%;background:rgba(255,255,255,.28);border:2px solid rgba(255,255,255,.75);display:grid;place-items:center;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:grab}
 #tsuda .stick[hidden]{display:none}
 #tsuda .stick i{width:50px;height:50px;border-radius:50%;background:var(--panel);box-shadow:0 1px 6px rgba(10,25,45,.35);pointer-events:none}
@@ -40,11 +45,12 @@ html,body{margin:0}
 <div id="tsuda">
   <h1 class="name">津田の宿 C棟</h1>
   <div class="bar time"><div class="seg" role="group" aria-label="時間帯" data-set="time"><button data-v="day">昼</button><button data-v="dusk">夕</button><button data-v="night">夜</button></div></div>
+  <div class="veil"></div>
   <div class="foot">
     <div class="stick" role="img" aria-label="歩くスティック。キーボードは W A S D" hidden><i></i></div>
     <p class="note" aria-live="polite"></p>
     <div class="row"><div class="seg" role="group" aria-label="見せ方" data-set="cut"><button data-v="all">外観</button><button data-v="f1">1階の中</button><button data-v="f2">2階の中</button></div><div class="seg" role="group" aria-label="歩く" data-set="walk"><button data-v="fp">歩く</button><button data-v="tp">後ろから歩く</button></div></div>
-    <div class="row"><div class="seg" role="group" aria-label="視点" data-set="view"></div></div>
+    <div class="row"><div class="seg" role="group" aria-label="自動" data-set="tour"><button data-v="on">おまかせ</button></div><div class="seg" role="group" aria-label="視点" data-set="view"></div></div>
   </div>
   <div class="msg">3Dを組み立てています</div>
 </div>

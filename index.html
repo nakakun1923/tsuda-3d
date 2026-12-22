@@ -26,6 +26,11 @@ html,body{margin:0}
 #tsuda .seg{flex:none}
 #tsuda .note{margin:0;font-size:12px;color:#fff;text-shadow:0 1px 5px rgba(10,25,45,.8);pointer-events:none!important}
 #tsuda .tag{position:absolute;left:0;top:0;padding:2px 9px;border-radius:5px;background:var(--panel);font-size:12.5px;font-weight:700;pointer-events:none;white-space:nowrap;opacity:0;transition:opacity .25s}
+#tsuda .veil{position:absolute;inset:0;background:#0b1420;opacity:0;pointer-events:none;transition:opacity .35s}
+#tsuda .veil.on{opacity:1}
+#tsuda.touring .row,#tsuda.touring .time{opacity:0;pointer-events:none!important}
+#tsuda .row,#tsuda .time{transition:opacity .3s}
+#tsuda.touring .note{font-size:15px;font-weight:700}
 #tsuda .stick{width:112px;height:112px;margin:0 0 4px 6px;border-radius:50%;background:rgba(255,255,255,.28);border:2px solid rgba(255,255,255,.75);display:grid;place-items:center;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:grab}
 #tsuda .stick[hidden]{display:none}
 #tsuda .stick i{width:50px;height:50px;border-radius:50%;background:var(--panel);box-shadow:0 1px 6px rgba(10,25,45,.35);pointer-events:none}
@@ -40,11 +45,12 @@ html,body{margin:0}
 <div id="tsuda">
   <h1 class="name">津田の宿 C棟</h1>
   <div class="bar time"><div class="seg" role="group" aria-label="時間帯" data-set="time"><button data-v="day">昼</button><button data-v="dusk">夕</button><button data-v="night">夜</button></div></div>
+  <div class="veil"></div>
   <div class="foot">
     <div class="stick" role="img" aria-label="歩くスティック。キーボードは W A S D" hidden><i></i></div>
     <p class="note" aria-live="polite"></p>
     <div class="row"><div class="seg" role="group" aria-label="見せ方" data-set="cut"><button data-v="all">外観</button><button data-v="f1">1階の中</button><button data-v="f2">2階の中</button></div><div class="seg" role="group" aria-label="歩く" data-set="walk"><button data-v="fp">歩く</button><button data-v="tp">後ろから歩く</button></div></div>
-    <div class="row"><div class="seg" role="group" aria-label="視点" data-set="view"></div></div>
+    <div class="row"><div class="seg" role="group" aria-label="自動" data-set="tour"><button data-v="on">おまかせ</button></div><div class="seg" role="group" aria-label="視点" data-set="view"></div></div>
   </div>
   <div class="msg">3Dを組み立てています</div>
 </div>
@@ -735,9 +741,9 @@ function start() {
     note.textContent = look ? `ドラッグで見まわす。${touch ? '2本指で拡大。' : ''}床を押すと移動、ドアを押すと開閉` : 'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です';
   }
   let cutNow = 'all';
-  function setCut(k, cam = true, quick) { endWalk(); cutNow = k; for (const g in fade) { fade[g].to = CUT[k].includes(g) ? 1 : 0; if (quick || calm) fade[g].t = fade[g].to + (fade[g].to ? -.001 : .001); } tags.forEach(t => t.el.remove()); tags = (TAGS[k] || []).map(([n, x, y, z]) => { const el = document.createElement('div'); el.className = 'tag'; el.textContent = n; $('.name').after(el); return { el, p: V(x, y, z) }; }); mark('cut', k); if (cam) { mark('view', ''); go(k === 'all' ? VIEWS.sea : CUTCAM[k], quick); if (k === 'all') mark('view', 'sea'); } }
+  function setCut(k, cam = true, quick) { endTour(); endWalk(); cutNow = k; for (const g in fade) { fade[g].to = CUT[k].includes(g) ? 1 : 0; if (quick || calm) fade[g].t = fade[g].to + (fade[g].to ? -.001 : .001); } tags.forEach(t => t.el.remove()); tags = (TAGS[k] || []).map(([n, x, y, z]) => { const el = document.createElement('div'); el.className = 'tag'; el.textContent = n; $('.name').after(el); return { el, p: V(x, y, z) }; }); mark('cut', k); if (cam) { mark('view', ''); go(k === 'all' ? VIEWS.sea : CUTCAM[k], quick); if (k === 'all') mark('view', 'sea'); } }
   function setView(k, quick) { setCut('all', false, quick); go(VIEWS[k], quick); mark('view', k); if (VIEWS[k].look) mark('cut', ''); }
-  root.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const s = b.closest('[data-set]').dataset.set; ({ time: setTime, cut: setCut, view: setView, walk: setWalk })[s](b.dataset.v); if (b.scrollIntoView && s === 'view') b.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm ? 'auto' : 'smooth' }); });
+  root.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const s = b.closest('[data-set]').dataset.set; ({ time: setTime, cut: setCut, view: setView, walk: setWalk, tour: startTour })[s](b.dataset.v); if (b.scrollIntoView && s === 'view') b.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm ? 'auto' : 'smooth' }); });
 
   /* 室内：見まわしと床への移動 */
   const ray = new THREE.Raycaster(), FLOOR = /\|(oak|deck|slab|carpet|tile|stair|gravel)$/; let down = null; const keys = new Set();
@@ -756,14 +762,47 @@ function start() {
   });
   canvas.addEventListener('wheel', e => { if (!look) return; e.preventDefault(); fovBase = THREE.MathUtils.clamp(fovBase + e.deltaY * .03, 35, 85); }, { passive: false });
   canvas.addEventListener('keydown', e => { if (look && /^(Arrow|Key[WASD])/.test(e.code)) { keys.add(e.code); e.preventDefault(); } }); addEventListener('keyup', e => keys.delete(e.code)); canvas.addEventListener('blur', () => keys.clear());
+  /* おまかせ：場面ごとにゆっくり動き、暗転でつなぐ。a から b へ動く（p は位置、t は見る先） */
+  const TOUR = [
+    { n: '海側の外観', k: 'day', out: 1, s: 6.5, a: { p: [-10, 4.6, 27], t: [-.2, 2.3, 9] }, b: { p: [-3.5, 3.6, 23], t: [-.2, 2.3, 9] } },
+    { n: 'テラスとプール', k: 'day', s: 5.5, f: 72, a: { p: [4.3, 2.25, 9.2], t: [-1.2, 1.1, 13.4] }, b: { p: [3.3, 2.15, 9.5], t: [-2.8, 1.1, 13] } },
+    { n: 'リビング', k: 'day', s: 5.5, f: 72, a: { p: [-.9, 2.2, 7.5], t: [3.6, 1.4, 7.2] }, b: { p: [.3, 2.1, 7.4], t: [4, 1.4, 5.6] } },
+    { n: 'ダイニング', k: 'day', s: 5.5, f: 70, a: { p: [1.4, 2.15, 7.9], t: [-3, 1.5, 6.4] }, b: { p: [.4, 2.1, 7.7], t: [-3.4, 1.5, 5] } },
+    { n: 'キッチン', k: 'day', s: 5, f: 68, a: { p: [.5, 2.2, 4.35], t: [-3.6, 1.6, 4.1] }, b: { p: [-.7, 2.15, 4.3], t: [-3.8, 1.6, 4.1] } },
+    { n: '階段', k: 'dusk', s: 5, f: 68, line: 1, a: { p: [4.4, 2.5, 4.25], t: [1.4, 3.6, 4.25] }, b: { p: [1.5, 4.85, 4.25], t: [-1.5, 5, 4.25] } },
+    { n: '寝室A', k: 'dusk', s: 5, f: 74, a: { p: [.5, 5.1, 5.15], t: [3.4, 4.6, 6.8] }, b: { p: [.9, 5, 5.4], t: [2.8, 4.65, 7.8] } },
+    { n: '寝室B', k: 'dusk', s: 5, f: 74, a: { p: [-.8, 5.1, 7.8], t: [-3.6, 4.3, 6.4] }, b: { p: [-1.2, 5, 7.5], t: [-3.6, 4.3, 5.2] } },
+    { n: '夜の焚き火', k: 'night', s: 6, f: 62, a: { p: [-.2, 2.2, 9.5], t: [3.3, .9, 11.9] }, b: { p: [1, 1.9, 10], t: [3.45, .8, 11.85] } },
+    { n: '夜の外観', k: 'night', out: 1, s: 6.5, a: { p: [-3, 3.4, 23], t: [-.2, 2.2, 9] }, b: { p: [-8, 5, 25.5], t: [-.2, 2.2, 9] } },
+    { n: '空から', k: 'day', out: 1, s: 7, a: { p: [-14, 17, 25], t: [0, 1, 9.5] }, b: { p: [-5, 20, 28], t: [0, 1, 9.5] } }
+  ];
+  const veil = $('.veil'), at = V(0, 0, 0), at2 = V(0, 0, 0); let tour = null, snap = false;
+  function startTour() { setCut('all', false, true); move = null; mark('cut', ''); mark('view', ''); tour = { i: -1, t: 0, s: .35, back: time }; veil.classList.add('on'); root.classList.add('touring'); orbit.enabled = false; mark('tour', 'on'); }
+  function endTour() { // 止めた場所から、そのまま自分で操作できる
+    if (!tour) return; const c = TOUR[tour.i]; tour = null; veil.classList.remove('on'); root.classList.remove('touring'); mark('tour', '');
+    if (look) { e1.setFromQuaternion(camera.quaternion); yaw = aim.y = e1.y; pitch = aim.p = e1.x; aim.vy = aim.vp = 0; } else orbit.enabled = true;
+    if (c) fovBase = camera.fov; note.textContent = look ? 'ドラッグで見まわす。床を押すと移動、ドアを押すと開閉' : 'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です';
+  }
+  function tourStep(dt) {
+    tour.t += dt; if (tour.t > tour.s - .4 && tour.i < TOUR.length) veil.classList.add('on');
+    if (tour.t >= tour.s) {
+      if (tour.i + 1 >= TOUR.length) { const b = tour.back; endTour(); if (time !== b) setTime(b); setView('sea', true); return; }
+      const c = TOUR[++tour.i]; tour.t = 0; tour.s = c.s; look = !c.out; camera.near = look ? .06 : .3; if (time !== c.k) setTime(c.k); snap = true; veil.classList.remove('on'); note.textContent = `${c.n}（画面に触ると止まります）`;
+    }
+    const c = TOUR[tour.i]; if (!c) return; const r = Math.min(1, tour.t / tour.s), u = calm ? .5 : c.line ? r : r + Math.sin(r * 6.28318) * -.06; // ほぼ一定の速さで、始めと終わりだけゆるめる
+    camera.position.set(...c.a.p).lerp(tmp.set(...c.b.p), u); at.set(...c.a.t).lerp(at2.set(...c.b.t), u); if (c.out) camera.position.sub(at).multiplyScalar(wide()).add(at); orbit.target.copy(at); camera.lookAt(at); camera.fov = c.f || 45;
+  }
+  canvas.addEventListener('pointerdown', () => { if (tour) endTour(); }, true);
+
   /* 見まわし：指の動きをならし、離したあとも少し流れて止まる */
   function turn(dt) {
     if (!down) { aim.y += aim.vy * dt; aim.p = THREE.MathUtils.clamp(aim.p + aim.vp * dt, -1.35, 1.35); const f = Math.exp(-dt * 5); aim.vy *= f; aim.vp *= f; }
     const k = calm ? 1 : 1 - Math.exp(-dt * 24); yaw += (aim.y - yaw) * k; pitch += (aim.p - pitch) * k;
   }
   /* 歩く：fp は自分の目線、tp は後ろから。スティック・ゲームパッド・キーボードで動く */
-  const EYE = 1.55, me = person, feet = V(0, 0, 0), stick = $('.stick'), knob = $('.stick i'), push = { x: 0, y: 0 }, go2 = { x: 0, z: 0 }; let mode = null, solid3 = null, eyeY = 0, back = 0, face = 0, padView = false;
+  const EYE = 1.55, me = person, feet = V(0, 0, 0), stick = $('.stick'), knob = $('.stick i'), push = { x: 0, y: 0 }, go2 = { x: 0, z: 0 }; let mode = null, solid3 = null, eyeY = 0, back = 0, face = 0, padView = false, hand = 0, reach = 2.6, room = 2.6, look3 = 0; // hand：最後に自分で見まわしてからの秒数
   function setWalk(k) {
+    endTour();
     if (mode && !move) { mode = k; } else {
       solid3 ??= makeSolid([...['base', 'f1', 'r1', 'f2', 'r2', 'near'].flatMap(g => G[g].children.filter(o => o.isMesh && o.name.includes('|') && !/water|glass$/.test(o.name)).map(mesh => ({ mesh, dy: G[g].position.y }))), ...site.children.filter(o => o.isMesh && !o.isInstancedMesh && o.receiveShadow).map(mesh => ({ mesh, dy: 0 }))]);
       const p = camera.position, y = look && !move ? solid3.floor(p.x, p.y - EYE, p.z) : null, here = y !== null;
@@ -771,7 +810,7 @@ function start() {
       const e = feet.clone().add(V(0, EYE, 0)); if (!here) go({ look: 1, p: e.toArray(), t: [0, 1.9, 5], f: 70 }); else fovBase = 70;
       back = 0; face = here ? yaw : 0; mark('view', ''); mark('cut', '');
     }
-    stick.hidden = false; mark('walk', k); note.textContent = `${touch ? 'スティック' : 'スティックか W A S D キー'}で歩く。ドラッグで見まわす。ドアは近づくと開く`;
+    stick.hidden = false; mark('walk', k); note.textContent = `${touch ? 'スティック' : 'スティックか W A S D キー'}で歩く。ドラッグで見まわす。ドアは近づくと開く${k === 'tp' ? '。カメラは自動で追います' : ''}`;
   }
   function endWalk() { if (!mode) return; mode = null; go2.x = go2.z = 0; me.visible = false; stick.hidden = true; push.x = push.y = 0; knob.style.transform = ''; mark('walk', ''); }
   { let id = null; const at = e => { const r = stick.getBoundingClientRect(), R = r.width / 2 - 20, x = (e.clientX - r.left - r.width / 2) / R, y = (e.clientY - r.top - r.height / 2) / R, l = Math.max(1, Math.hypot(x, y)); push.x = x / l; push.y = y / l; knob.style.transform = `translate(${push.x * R}px,${push.y * R}px)`; };
@@ -790,9 +829,16 @@ function start() {
       const want = Math.atan2(-dx, -dz), diff = Math.atan2(Math.sin(want - face), Math.cos(want - face)); face += diff * Math.min(1, dt * 10);
       for (const d of doors) { d.getWorldPosition(tmp); if (Math.abs(tmp.y - feet.y) < .6 && Math.hypot(tmp.x - feet.x, tmp.z - feet.z) < 1.5) d.userData.to = 1; }
     }
+    hand = down || k('ArrowLeft') || k('ArrowRight') || (pad && (dead(pad.axes[2] || 0) || dead(pad.axes[3] || 0))) ? 0 : hand + dt;
+    if (mode === 'tp') { // 自動カメラ：進む向きへ回り込み、狭い所では寄って広い所では引く
+      const sp = Math.hypot(go2.x, go2.z) / 2.2, climb = dt ? (feet.y - eyeY) : 0;
+      if (hand > 1 && sp > .1) { const df = Math.atan2(Math.sin(face - aim.y), Math.cos(face - aim.y)), w = Math.min(1, hand - 1) * sp; if (Math.abs(df) < 2.5) aim.y += Math.sin(df) * w * dt; aim.p += (THREE.MathUtils.clamp(-.14 + climb * 1.6, -.4, .12) - aim.p) * (1 - Math.exp(-dt * 1.5 * w)); }
+      if (look3++ % 12 === 0) { const y = feet.y + 1.5, side = [[Math.cos(yaw), -Math.sin(yaw)], [-Math.cos(yaw), Math.sin(yaw)]].map(([x, z]) => Math.min(2, solid3.ray(feet.x, y, feet.z, x, 0, z, 2))), roof = solid3.ray(feet.x, y, feet.z, 0, 1, 0, 6) < 6; room = side[0] + side[1] < 2 ? 1.7 : roof ? 2.4 : 3.8; }
+      reach += (room - reach) * (1 - Math.exp(-dt * 1.8));
+    }
     eyeY += (feet.y - eyeY) * Math.min(1, dt * 12); const h = eyeY + EYE; camera.position.set(feet.x, h, feet.z);
     if (mode === 'tp') { // 後ろへ引く。壁があれば手前で止める
-      const cp = Math.cos(pitch), bx = Math.sin(yaw) * cp, by = -Math.sin(pitch), bz = Math.cos(yaw) * cp, free = Math.min(2.7, solid3.ray(feet.x, h, feet.z, bx, by, bz, 2.9) - .2); back = Math.max(0, back + (free - back) * (1 - Math.exp(-dt * (free < back ? 25 : 4)))); camera.position.set(feet.x + bx * back, h + by * back, feet.z + bz * back);
+      const cp = Math.cos(pitch), bx = Math.sin(yaw) * cp, by = -Math.sin(pitch), bz = Math.cos(yaw) * cp, free = Math.min(reach, solid3.ray(feet.x, h, feet.z, bx, by, bz, reach + .2) - .2); back = Math.max(0, back + (free - back) * (1 - Math.exp(-dt * (free < back ? 25 : 4)))); camera.position.set(feet.x + bx * back, h + by * back, feet.z + bz * back);
       me.position.set(feet.x, eyeY, feet.z); me.rotation.y = face; me.visible = back > .75; me.userData.pose(Math.hypot(feet.x - x0, feet.z - z0), dt);
     } else { me.visible = false; back = 0; }
   }
@@ -833,7 +879,7 @@ function start() {
   function recover() { if (good && dpr < top && ups < 6) { ups++; dpr = Math.min(top, dpr + .25); size(); save(); } good = false; }
   /* スマホ：止まっている間は水面だけなので 30fps に落とし、発熱による速度低下を防ぐ */
   let busy = 0, wasBusy = false; const cp0 = V(0, 0, 0), cq0 = new THREE.Quaternion();
-  const active = now => { if (down || move || keys.size || cp0.distanceToSquared(camera.position) > 1e-8 || 1 - Math.abs(cq0.dot(camera.quaternion)) > 1e-9 || Object.values(fade).some(f => f.t !== f.to) || doors.some(d => d.userData.t !== d.userData.to)) busy = now; cp0.copy(camera.position); cq0.copy(camera.quaternion); return now - busy < 1000; };
+  const active = now => { if (tour || down || move || keys.size || cp0.distanceToSquared(camera.position) > 1e-8 || 1 - Math.abs(cq0.dot(camera.quaternion)) > 1e-9 || Object.values(fade).some(f => f.t !== f.to) || doors.some(d => d.userData.t !== d.userData.to)) busy = now; cp0.copy(camera.position); cq0.copy(camera.quaternion); return now - busy < 1000; };
   root.addEventListener('pointerdown', () => { busy = performance.now(); }); canvas.addEventListener('pointermove', () => { busy = performance.now(); });
   if (/[?&]stats/.test(location.search)) { const el = document.createElement('p'), g = renderer.getContext(), x = g.getExtension('WEBGL_debug_renderer_info'); el.className = 'stats'; root.append(el); setInterval(() => { el.textContent = `${fps.toFixed(0)}fps ×${dpr} 先描き${pre ? 'あり' : 'なし'} ${x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''}`; }, 500); } // ?stats で動作の速さを表示
   function frame(now) {
@@ -845,10 +891,10 @@ function start() {
     if (!calm) { const t = now / 1000; caus.uniforms.t.value = t; M.water.normalMap.offset.set(t * .018, t * .012); M.sea.normalMap.offset.set(t * .006, -t * .012); if (fireL.intensity) fireL.intensity = fireL.userData.i * TIMES[time].lamp * (.85 + .15 * Math.sin(t * 9) * Math.sin(t * 5.3)); }
     for (const k in fade) { const f = fade[k]; if (f.t === f.to) continue; f.t = THREE.MathUtils.clamp(f.t + Math.sign(f.to - f.t) * dt / .7, 0, 1); const u = ease(f.t); G[k].visible = f.t < 1; if (k !== 'near') G[k].position.y = u * 2.2; f.mats.forEach(m => { const tr = f.t > 0 || m.userData.tr; m.transparent = tr; m.opacity = m.userData.o * (1 - u); }); if (f.t === f.to) renderer.shadowMap.needsUpdate = true; }
     for (const d of doors) { const u = d.userData; if (u.t === u.to) continue; u.t = calm ? u.to : THREE.MathUtils.clamp(u.t + Math.sign(u.to - u.t) * dt / .6, 0, 1); d.rotation.y = u.shut + (u.open - u.shut) * ease(u.t); if (!touch || u.t === u.to || doorN++ % 3 === 0) renderer.shadowMap.needsUpdate = true; }
-    if (!look && !move && cutNow === 'all') { const q = camera.position, o = orbit.target; fade.near.to = Math.abs(q.x - o.x) / q.distanceTo(o) > .64 ? 1 : 0; } // 横から見るときは隣の棟をどける
-    if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = aim.y = e1.y; pitch = aim.p = e1.x; aim.vy = aim.vp = 0; if (mode) { feet.copy(camera.position); feet.y -= EYE; feet.y = solid3.floor(feet.x, feet.y, feet.z) ?? feet.y; eyeY = camera.position.y - EYE; } } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
+    if (!look && !move && tour?.i !== -1 && cutNow === 'all') { const q = camera.position, o = orbit.target; fade.near.to = Math.abs(q.x - o.x) / q.distanceTo(o) > .64 ? 1 : 0; } // 横から見るときは隣の棟をどける
+    if (tour) tourStep(dt); else if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = aim.y = e1.y; pitch = aim.p = e1.x; aim.vy = aim.vp = 0; if (mode) { feet.copy(camera.position); feet.y -= EYE; feet.y = solid3.floor(feet.x, feet.y, feet.z) ?? feet.y; eyeY = camera.position.y - EYE; } } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
     else if (look) { turn(dt); walk(dt); camera.quaternion.setFromEuler(e1.set(pitch, yaw, 0)); camera.fov += (fovBase - camera.fov) * .2; } else { orbit.dampingFactor = 1 - Math.exp(-dt * 5); orbit.update(); if (camera.position.y < .5) camera.position.y = .5; }
-    { const c = camera.position, inside = look && Math.abs(c.x) < 4.85 && c.z > .9 && c.z < 8.35, T = TIMES[time], want = T.exp * (inside && time === 'day' ? 1.42 : 1); renderer.toneMappingExposure += (want - renderer.toneMappingExposure) * (calm ? 1 : .06); } // 目が慣れるように明るさを合わせる
+    { const c = camera.position, inside = look && Math.abs(c.x) < 4.85 && c.z > .9 && c.z < 8.35, T = TIMES[time], want = T.exp * (inside && time === 'day' ? 1.42 : 1); renderer.toneMappingExposure += (want - renderer.toneMappingExposure) * (calm || snap ? 1 : .06); snap = false; } // 目が慣れるように明るさを合わせる
     camera.updateProjectionMatrix(); sky.position.copy(camera.position);
     if (composer) composer.render(); else draw();
     const w = W, h = H; for (const t of tags) { tmp.copy(t.p).project(camera); t.el.style.transform = `translate(${(tmp.x + 1) / 2 * w}px,${(1 - tmp.y) / 2 * h}px) translate(-50%,-50%)`; t.el.style.opacity = !move && tmp.z < 1 ? 1 : 0; }
@@ -863,7 +909,7 @@ function start() {
     }).catch(console.error).then(begin);
   } else begin();
   for (const o of [...Object.values(G).flatMap(g => g.children.filter(o => o.isMesh && o.name.includes('|'))), ...site.children]) { o.updateMatrix(); o.matrixAutoUpdate = false; }
-  window.tsuda3d = { setWalk, draw, setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
+  window.tsuda3d = { startTour, TOUR, setWalk, draw, setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
 }
 setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = 'この端末では3Dを表示できませんでした。別のブラウザでお試しください。'; } }, 30);
 
