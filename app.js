@@ -1,0 +1,140 @@
+/* ===== 表示と操作 ===== */
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const root = document.getElementById('tsuda'), $ = s => root.querySelector(s), V = (x, y, z) => new THREE.Vector3(x, y, z);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, touch = matchMedia('(pointer: coarse)').matches;
+const msg = $('.msg'), note = $('.note');
+
+function start() {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  const canvas = renderer.domElement; canvas.tabIndex = 0; canvas.setAttribute('aria-label', '津田の宿 C棟の3Dモデル。ドラッグで見る向きを変えます'); root.prepend(canvas);
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .3, 2600);
+
+  /* 形 */
+  const M = makeMaterials(), mats = new Set(Object.values(M)), G = buildHouse(M), doors = G.doors, site = buildSite(M);
+  delete G.doors; scene.add(site); for (const g of Object.values(G)) scene.add(g);
+  site.traverse(o => { if (o.material) mats.add(o.material); });
+  const fade = {}; // 外せる部分は材質を分け、持ち上げながら薄くする
+  for (const k of ['r1', 'f2', 'r2', 'near']) { fade[k] = { t: 0, to: 0, mats: [] }; G[k].traverse(o => { if (!o.material) return; const m = o.material.clone(); m.userData = { ...o.material.userData, o: m.opacity, tr: m.transparent }; m.name = o.material.name; o.material = m; mats.add(m); fade[k].mats.push(m); }); }
+  for (const m of mats) if (m.userData.occ === undefined) m.userData.occ = 1;
+
+  /* 空 */
+  const skyU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sun: { value: V(0, 1, 0) }, glow: { value: new THREE.Color() } };
+  const skyM = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyU, vertexShader: 'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 top,hor,sun,glow;varying vec3 d;void main(){vec3 n=normalize(d);float h=pow(clamp(n.y,0.,1.),.52);vec3 c=mix(hor,top,h);float s=max(dot(n,normalize(sun)),0.);c+=glow*(pow(s,6.)*.35+pow(s,60.)*.5);gl_FragColor=vec4(c,1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(2200, 32, 20), skyM); sky.renderOrder = -10; scene.add(sky);
+  const pm = new THREE.PMREMGenerator(renderer), envScene = new THREE.Scene(), envSky = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 20), skyM), envGround = new THREE.Mesh(new THREE.CircleGeometry(49, 40).rotateX(-Math.PI / 2).translate(0, -1.5, 0), new THREE.MeshBasicMaterial()); envScene.add(envSky, envGround);
+  let envRT = null; scene.fog = new THREE.FogExp2(0xffffff, .0011);
+
+  /* 光 */
+  const sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.shadow.mapSize.setScalar(touch ? 2048 : 4096); Object.assign(sun.shadow.camera, { left: -23, right: 23, top: 21, bottom: -21, near: 1, far: 90 }); sun.shadow.bias = -.0004; sun.shadow.normalBias = .035; sun.target.position.set(0, 1, 8); scene.add(sun, sun.target);
+  const lamps = [], lamp = (x, y, z, c, i, d) => { const l = new THREE.PointLight(c, 0, d, 1.7); l.position.set(x, y, z); l.userData.i = i; scene.add(l); lamps.push(l); return l; }, warm = 0xffc58c;
+  lamp(-2.5, 2.75, 6.6, warm, 7, 7); lamp(2.6, 2.75, 6.7, warm, 7, 7); lamp(-2, 2.6, 4.2, warm, 4, 4.5); lamp(3.4, 2.7, 2.9, warm, 3, 4); lamp(-1.3, 2.6, 1.9, warm, 3, 3.6);
+  lamp(-2.4, 5.6, 7.2, warm, 6, 5.5); lamp(2.4, 5.6, 7.2, warm, 6, 5.5); lamp(-1.6, 5.4, 4.2, warm, 1.5, 3.5); lamp(3.7, 2.8, .6, warm, 3.5, 4.5);
+  lamp(-3.2, 2.7, 10, warm, 6, 6.5); lamp(2.8, 2.7, 10, warm, 6, 6.5); const poolL = lamp(-1.9, .28, 13.4, 0x4f9dff, 2.2, 3.2), fireL = lamp(3.45, .75, 11.85, 0xff7a2c, 4, 5);
+
+  const TIMES = {
+    day: { top: 0x2f69b4, hor: 0xc4d9ea, eTop: 0xb9c6d8, eHor: 0xf6f3ee, glow: 0xffffff, sun: [-13, 25, 24], sc: 0xfff1dc, si: 3.3, ground: 0xc9c1b4, env: .84, lamp: .12, em: .8, exp: .92, fog: 0xc3d5e3, fogD: .0011 },
+    dusk: { top: 0x4a64a0, hor: 0xf2b497, eTop: 0x8d8fae, eHor: 0xf0c4ac, glow: 0xffa060, sun: [-30, 8.5, 24], sc: 0xff9c5e, si: 1.7, ground: 0x94806f, env: .72, lamp: .75, em: 2, exp: .9, fog: 0xd8a998, fogD: .0014 },
+    night: { top: 0x0d2456, hor: 0x4a78b8, eTop: 0x14306a, eHor: 0x4a78b8, glow: 0x000000, sun: [-14, 24, 20], sc: 0x7ea2e0, si: .28, ground: 0x1a2536, env: .62, lamp: 1, em: 3, exp: 1, fog: 0x38598c, fogD: .0014 }
+  };
+  let time = 'day';
+  function setTime(k) {
+    time = k; const t = TIMES[k]; skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); skyU.glow.value.set(t.glow); skyU.sun.value.set(...t.sun); envGround.material.color.set(t.ground);
+    skyU.top.value.set(t.eTop); skyU.hor.value.set(t.eHor); const old = envRT; envRT = pm.fromScene(envScene, .02); old?.dispose(); skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); fires.forEach(f => f.visible = k !== 'day');
+    for (const m of mats) if (m.isMeshStandardMaterial) { m.envMap = envRT.texture; m.envMapIntensity = t.env * m.userData.occ; if (m.name === 'glow' || m.name === 'strip') m.emissiveIntensity = t.em; if (m.name === 'ember') m.emissiveIntensity = k === 'day' ? 0 : 3; }
+    M.mosaic.emissive.set(0x2a62c8); M.mosaic.emissiveIntensity = k === 'night' ? .35 : k === 'dusk' ? .12 : 0;
+    sun.position.set(...t.sun).add(sun.target.position); sun.color.set(t.sc); sun.intensity = t.si; lamps.forEach(l => l.intensity = l.userData.i * t.lamp);
+    scene.fog.color.set(t.fog); scene.fog.density = t.fogD; caus.uniforms.k.value = k === 'day' ? .34 : k === 'dusk' ? .16 : .1; renderer.shadowMap.needsUpdate = true; mark('time', k);
+  }
+  /* 軒天にゆれる水面の反射 */
+  const caus = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { t: { value: 0 }, k: { value: .3 } }, vertexShader: 'varying vec2 p;void main(){p=position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform float t,k;varying vec2 p;void main(){vec2 q=p*2.6;float c=0.;for(int i=0;i<4;i++){float f=float(i);q+=vec2(sin(q.y*1.3+t*.7+f),cos(q.x*1.2-t*.6+f*1.7))*.55;c+=1./(1.+34.*abs(sin(q.x*.9+q.y*.7+f)));}c=pow(c*.32,1.5);float e=smoothstep(-4.8,-3.,p.x)*(1.-smoothstep(-.6,1.6,p.x))*smoothstep(8.9,10.6,p.y);gl_FragColor=vec4(vec3(1.,.98,.92)*c*e*k*2.,1.);}' });
+  const cp = new THREE.Mesh(new THREE.PlaneGeometry(7, 3.4).rotateX(Math.PI / 2).translate(-1.4, C1 + .012, 10.15), caus); cp.renderOrder = 3; G.r1.add(cp);
+  /* 焚き火の炎（昼は消えている） */
+  const fires = [];
+  const fireM = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { t: caus.uniforms.t }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform float t;varying vec2 u;float h(vec2 p){return fract(sin(dot(p,vec2(41.3,289.1)))*4375.5);}float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}void main(){float x=(u.x-.5)*2.;float w=n(vec2(u.x*4.,u.y*3.-t*2.4))*.6+n(vec2(u.x*9.,u.y*6.-t*4.))*.4;float f=smoothstep(.0,.55,(1.-u.y)*1.15-abs(x)*(1.+u.y)-w*.62*(.4+u.y));gl_FragColor=vec4(mix(vec3(1.,.22,.03),vec3(1.,.78,.3),f)*f*1.7,f);}' });
+  for (const a of [0, 1.05, 2.1]) { const f = new THREE.Mesh(new THREE.PlaneGeometry(.42, .55), fireM); f.position.set(3.45, .58, 11.85); f.rotation.y = a; f.renderOrder = 4; G.base.add(f); fires.push(f); }
+
+  /* 視点。look は立って見まわす場所 */
+  const VIEWS = {
+    sea: { n: '海側', p: [-7.5, 5.2, 27], t: [-.2, 2.3, 9] }, front: { n: '玄関側', p: [7.5, 3.6, -11], t: [.3, 2.4, 3] }, sky: { n: '空から', p: [-13, 19, 27], t: [0, 1, 9.5] },
+    terrace: { n: 'テラス', look: 1, p: [4.3, 2.25, 9.2], t: [-2.4, 1.2, 13.4], f: 72 }, living: { n: 'リビング', look: 1, p: [-.7, 2.2, 7.5], t: [4, 1.5, 6.0], f: 72 }, dining: { n: 'ダイニング', look: 1, p: [1.2, 2.15, 7.9], t: [-3.4, 1.6, 5.2], f: 70 },
+    kitchen: { n: 'キッチン', look: 1, p: [.35, 2.2, 4.35], t: [-3.6, 1.6, 4.1], f: 68 }, wash: { n: '洗面', look: 1, p: [-.25, 2.2, 2.35], t: [-2.4, 1.65, 1.7], f: 74 }, hall: { n: '玄関ホール', look: 1, p: [4.55, 2.2, 2.7], t: [1.2, 1.7, 3.25], f: 74 }, stair: { n: '階段', look: 1, p: [4.62, 2.55, 4.24], t: [1.4, 3.2, 4.24], f: 66 },
+    bedA: { n: '寝室A', look: 1, p: [.5, 5.1, 5.15], t: [3.2, 4.65, 7.6], f: 74 }, bedB: { n: '寝室B', look: 1, p: [-.95, 5.1, 7.75], t: [-3.6, 4.3, 5.5], f: 74 }
+  };
+  const CUT = { all: [], f1: ['r1', 'f2', 'r2', 'near'], f2: ['r2', 'near'] }, CUTCAM = { f1: { p: [-5, 15.5, 21], t: [0, 0, 8.2] }, f2: { p: [-4.5, 15.5, 16], t: [0, 3.4, 6] } };
+  const TAGS = { f1: [['リビング', 2.9, 1.6, 6.6], ['ダイニング', -2.5, 1.7, 6.8], ['キッチン', -2.4, 1.9, 4.2], ['浴室', -3.7, 1.7, 2], ['洗面', -1.3, 1.8, 2], ['トイレ', 1.85, 1.8, 1.6], ['玄関', 3.8, 1.5, 2.2], ['プール', -1.9, .8, 13.5], ['焚き火', 3.45, .9, 11.85], ['テラス', -2.35, 1.4, 10.1]], f2: [['寝室A', 2.7, 4.6, 6.6], ['寝室B', -2.7, 4.6, 6.6], ['トイレ', -4.3, 4.6, 4.2], ['廊下', -1.6, 4.3, 4.2], ['階段', 2.6, 3, 4.25]] };
+  let tags = [];
+  const vs = $('[data-set=view]'); for (const k in VIEWS) { const b = document.createElement('button'); b.dataset.v = k; b.textContent = VIEWS[k].n; vs.append(b); }
+  function mark(set, v) { root.querySelectorAll(`[data-set=${set}] button`).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); }
+
+  const orbit = new OrbitControls(camera, canvas); Object.assign(orbit, { enableDamping: !calm, dampingFactor: .08, minDistance: 5, maxDistance: 62, maxPolarAngle: 1.52, zoomSpeed: .7 });
+  let look = false, yaw = 0, pitch = 0, move = null, fovBase = 45;
+  const wide = () => { const a = camera.aspect; return a < 1 ? 1 + (1 - a) * 1.15 : 1; }; // 縦長画面では引いて見せる
+  const e1 = new THREE.Euler(0, 0, 0, 'YXZ');
+  function go(v, quick) {
+    const tgt = V(...v.t), p = V(...v.p); if (!v.look) p.sub(tgt).multiplyScalar(wide()).add(tgt);
+    const o = new THREE.Object3D(); const m = new THREE.Matrix4().lookAt(p, tgt, V(0, 1, 0)); o.quaternion.setFromRotationMatrix(m);
+    look = !!v.look; orbit.enabled = false; camera.near = look ? .06 : .3; fovBase = v.f || 45;
+    move = { a: camera.position.clone(), b: p, qa: camera.quaternion.clone(), qb: o.quaternion, fa: camera.fov, fb: fovBase, t: quick || calm ? 1 : 0, d: v.d || 1.5, tgt };
+    note.textContent = look ? 'ドラッグで見まわす。床を押すと移動、ドアを押すと開閉' : 'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です';
+  }
+  let cutNow = 'all';
+  function setCut(k, cam = true, quick) { cutNow = k; for (const g in fade) { fade[g].to = CUT[k].includes(g) ? 1 : 0; if (quick || calm) fade[g].t = fade[g].to + (fade[g].to ? -.001 : .001); } tags.forEach(t => t.el.remove()); tags = (TAGS[k] || []).map(([n, x, y, z]) => { const el = document.createElement('div'); el.className = 'tag'; el.textContent = n; $('.name').after(el); return { el, p: V(x, y, z) }; }); mark('cut', k); if (cam) { mark('view', ''); go(k === 'all' ? VIEWS.sea : CUTCAM[k], quick); if (k === 'all') mark('view', 'sea'); } }
+  function setView(k, quick) { setCut('all', false, quick); go(VIEWS[k], quick); mark('view', k); if (VIEWS[k].look) mark('cut', ''); }
+  root.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const s = b.closest('[data-set]').dataset.set; ({ time: setTime, cut: setCut, view: setView })[s](b.dataset.v); if (b.scrollIntoView && s === 'view') b.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm ? 'auto' : 'smooth' }); });
+
+  /* 室内：見まわしと床への移動 */
+  const ray = new THREE.Raycaster(), FLOOR = /\|(oak|deck|slab|carpet|tile|stair|gravel)$/; let down = null; const keys = new Set();
+  const solids = () => { const a = []; for (const k of ['base', 'f1', 'r1', 'f2', 'r2']) if (G[k].visible) a.push(...G[k].children.filter(o => o.name.includes('|') && !/water|glass$/.test(o.name))); for (const d of doors) if (d.parent.visible) a.push(...d.children); return a; };
+  canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; if (look) canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e => { if (!down || !look || move) return; const s = camera.fov / root.clientHeight * Math.PI / 180; yaw += (e.clientX - down.x) * s; pitch = THREE.MathUtils.clamp(pitch + (e.clientY - down.y) * s, -1.35, 1.35); down.x = e.clientX; down.y = e.clientY; });
+  canvas.addEventListener('pointercancel', () => { down = null; });
+  canvas.addEventListener('pointerup', e => {
+    const d = down; down = null; if (!d || !look || move || Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 6) return;
+    const r = canvas.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera); ray.far = 14;
+    const h = ray.intersectObjects(solids(), false)[0]; if (h?.object.userData.door) { const u = h.object.userData.door.userData; if (h.distance < 6) u.to = 1 - u.to; return; } if (!h || !FLOOR.test(h.object.name) || h.face.normal.y < .9) return;
+    move = { a: camera.position.clone(), b: h.point.clone().add(V(0, 1.55, 0)), qa: camera.quaternion.clone(), qb: camera.quaternion.clone(), fa: camera.fov, fb: camera.fov, t: calm ? 1 : 0, d: .8 }; mark('view', '');
+  });
+  canvas.addEventListener('wheel', e => { if (!look) return; e.preventDefault(); fovBase = THREE.MathUtils.clamp(fovBase + e.deltaY * .03, 35, 85); }, { passive: false });
+  canvas.addEventListener('keydown', e => { if (look && /^(Arrow|Key[WASD])/.test(e.code)) { keys.add(e.code); e.preventDefault(); } }); addEventListener('keyup', e => keys.delete(e.code)); canvas.addEventListener('blur', () => keys.clear());
+  function walk(dt) {
+    if (!keys.size || !look || move) return; const k = c => keys.has(c); yaw += ((k('ArrowLeft') ? 1 : 0) - (k('ArrowRight') ? 1 : 0)) * dt * 1.6;
+    const f = (k('ArrowUp') || k('KeyW') ? 1 : 0) - (k('ArrowDown') || k('KeyS') ? 1 : 0), s = (k('KeyD') ? 1 : 0) - (k('KeyA') ? 1 : 0); if (!f && !s) return;
+    const d = V(-Math.sin(yaw) * f + Math.cos(yaw) * s, 0, -Math.cos(yaw) * f - Math.sin(yaw) * s).normalize(), S = solids(); ray.set(camera.position.clone().add(V(0, -.7, 0)), d); ray.far = .4; if (ray.intersectObjects(S, false).length) return;
+    const n = camera.position.clone().addScaledVector(d, dt * 1.9); ray.set(n, V(0, -1, 0)); ray.far = 2.6; const h = ray.intersectObjects(S, false)[0]; if (!h) return; n.y += (h.point.y + 1.55 - n.y) * Math.min(1, dt * 9); camera.position.copy(n);
+  }
+
+  /* 描画 */
+  let composer, ao; const useAO = !touch;
+  if (useAO) { composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })); composer.addPass(new RenderPass(scene, camera)); ao = new GTAOPass(scene, camera, 4, 4); ao.updateGtaoMaterial({ radius: .32, distanceExponent: 1.6, thickness: .25, scale: 1, samples: 12 }); ao.blendIntensity = .8; composer.addPass(ao); composer.addPass(new OutputPass()); }
+  let dpr = Math.min(devicePixelRatio || 1, touch ? 1.75 : 2);
+  function size() { const w = root.clientWidth, h = root.clientHeight; if (!w || !h) return; renderer.setPixelRatio(dpr); renderer.setSize(w, h, false); composer?.setPixelRatio(dpr); composer?.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  new ResizeObserver(size).observe(root); size();
+  let seen = true, last = 0, slow = 0, n = 0; new IntersectionObserver(([e]) => { seen = e.isIntersecting; }).observe(root);
+  const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2, tmp = V(0, 0, 0);
+  function frame(now) {
+    requestAnimationFrame(frame); if (!seen || document.hidden) { last = now; return; } const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now;
+    // 重い端末では解像度を下げる
+    if (n++ > 20) { slow = raw > .036 ? slow + 1 : Math.max(0, slow - .5); if (slow > 45 && dpr > 1) { dpr = Math.max(1, dpr - .5); slow = 0; size(); } else if (slow > 90 && ao?.enabled) { ao.enabled = false; slow = 0; } }
+    if (!calm) { const t = now / 1000; caus.uniforms.t.value = t; M.water.normalMap.offset.set(t * .018, t * .012); M.sea.normalMap.offset.set(t * .006, -t * .012); if (fireL.intensity) fireL.intensity = fireL.userData.i * TIMES[time].lamp * (.85 + .15 * Math.sin(t * 9) * Math.sin(t * 5.3)); }
+    for (const k in fade) { const f = fade[k]; if (f.t === f.to) continue; f.t = THREE.MathUtils.clamp(f.t + Math.sign(f.to - f.t) * dt / .7, 0, 1); const u = ease(f.t); G[k].visible = f.t < 1; if (k !== 'near') G[k].position.y = u * 2.2; f.mats.forEach(m => { const tr = f.t > 0 || m.userData.tr; if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; } m.opacity = m.userData.o * (1 - u); }); if (f.t === f.to) renderer.shadowMap.needsUpdate = true; }
+    for (const d of doors) { const u = d.userData; if (u.t === u.to) continue; u.t = calm ? u.to : THREE.MathUtils.clamp(u.t + Math.sign(u.to - u.t) * dt / .6, 0, 1); d.rotation.y = u.shut + (u.open - u.shut) * ease(u.t); renderer.shadowMap.needsUpdate = true; }
+    if (!look && !move && cutNow === 'all') { const q = camera.position, o = orbit.target; fade.near.to = Math.abs(q.x - o.x) / q.distanceTo(o) > .64 ? 1 : 0; } // 横から見るときは隣の棟をどける
+    if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = e1.y; pitch = e1.x; } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
+    else if (look) { walk(dt); camera.quaternion.setFromEuler(e1.set(pitch, yaw, 0)); camera.fov += (fovBase - camera.fov) * .2; } else { orbit.update(); if (camera.position.y < .5) camera.position.y = .5; }
+    { const c = camera.position, inside = look && Math.abs(c.x) < 4.85 && c.z > .9 && c.z < 8.35, T = TIMES[time], want = T.exp * (inside && time === 'day' ? 1.42 : 1); renderer.toneMappingExposure += (want - renderer.toneMappingExposure) * (calm ? 1 : .06); } // 目が慣れるように明るさを合わせる
+    camera.updateProjectionMatrix(); sky.position.copy(camera.position);
+    if (composer) composer.render(); else renderer.render(scene, camera);
+    const w = root.clientWidth, h = root.clientHeight; for (const t of tags) { tmp.copy(t.p).project(camera); t.el.style.transform = `translate(${(tmp.x + 1) / 2 * w}px,${(1 - tmp.y) / 2 * h}px) translate(-50%,-50%)`; t.el.style.opacity = !move && tmp.z < 1 ? 1 : 0; }
+  }
+  setTime('day'); const h0 = location.hash.slice(1); if (VIEWS[h0]) setView(h0, true); else if (CUTCAM[h0]) setCut(h0, true, true); else { camera.position.set(-15, 15, 44); camera.lookAt(0, 1, 9); setView('sea'); }
+  requestAnimationFrame(t => { last = t; frame(t); setTimeout(() => msg.classList.add('off'), 120); });
+  window.tsuda3d = { setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
+}
+setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = 'この端末では3Dを表示できませんでした。別のブラウザでお試しください。'; } }, 30);
