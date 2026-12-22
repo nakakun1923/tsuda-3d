@@ -550,6 +550,13 @@ const root = document.getElementById('tsuda'), $ = s => root.querySelector(s), V
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, touch = matchMedia('(pointer: coarse)').matches;
 const msg = $('.msg'), note = $('.note');
 
+/* 光の計算を省く：届かない照明と裏向きの面は結果が 0 なので、明るさも影も計算しない（見た目は同じ） */
+{
+  const swap = (re, to) => { const C = THREE.ShaderChunk, k = 'lights_fragment_begin'; if (!re.test(C[k])) console.warn('three の更新で光の省略が効いていません'); C[k] = C[k].replace(re, to); };
+  swap(/(pointLight = pointLights\[ i \];)([\s\S]*?RE_Direct\([^;]*;)/, '$1\nif ( distance( pointLight.position, geometryPosition ) < pointLight.distance && dot( pointLight.position - geometryPosition, geometryNormal ) > 0. ) {$2\n}');
+  swap(/(directLight\.visible && receiveShadow)( \) \? getShadow\( directionalShadowMap)/, '$1 && dot( directLight.direction, geometryNormal ) > 0.$2');
+}
+
 function start() {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
@@ -561,16 +568,17 @@ function start() {
   const M = makeMaterials(), mats = new Set(Object.values(M)), G = buildHouse(M), doors = G.doors, site = buildSite(M);
   delete G.doors; scene.add(site); for (const g of Object.values(G)) scene.add(g);
   site.traverse(o => { if (o.material) mats.add(o.material); });
+  const keepAlpha = s => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'gl_FragColor = vec4( outgoingLight, diffuseColor.a );'); }; // 透明の切り替えで再コンパイルしない（回転中の引っかかり防止）
   const fade = {}; // 外せる部分は材質を分け、持ち上げながら薄くする
-  for (const k of ['r1', 'f2', 'r2', 'near']) { fade[k] = { t: 0, to: 0, mats: [] }; G[k].traverse(o => { if (!o.material) return; const m = o.material.clone(); m.userData = { ...o.material.userData, o: m.opacity, tr: m.transparent }; m.name = o.material.name; o.material = m; mats.add(m); fade[k].mats.push(m); }); }
+  for (const k of ['r1', 'f2', 'r2', 'near']) { fade[k] = { t: 0, to: 0, mats: [] }; G[k].traverse(o => { if (!o.material) return; const m = o.material.clone(); m.userData = { ...o.material.userData, o: m.opacity, tr: m.transparent }; m.name = o.material.name; m.onBeforeCompile = keepAlpha; o.material = m; mats.add(m); fade[k].mats.push(m); }); }
   for (const m of mats) if (m.userData.occ === undefined) m.userData.occ = 1;
 
   /* 空 */
   const skyU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sun: { value: V(0, 1, 0) }, glow: { value: new THREE.Color() } };
   const skyM = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyU, vertexShader: 'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 top,hor,sun,glow;varying vec3 d;void main(){vec3 n=normalize(d);float h=pow(clamp(n.y,0.,1.),.52);vec3 c=mix(hor,top,h);float s=max(dot(n,normalize(sun)),0.);c+=glow*(pow(s,6.)*.35+pow(s,60.)*.5);gl_FragColor=vec4(c,1.);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(2200, 32, 20), skyM); sky.renderOrder = -10; scene.add(sky);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(2200, 32, 20), skyM); sky.renderOrder = 1; /* 建物に隠れる空は塗らない */ scene.add(sky);
   const pm = new THREE.PMREMGenerator(renderer), envScene = new THREE.Scene(), envSky = new THREE.Mesh(new THREE.SphereGeometry(50, 32, 20), skyM), envGround = new THREE.Mesh(new THREE.CircleGeometry(49, 40).rotateX(-Math.PI / 2).translate(0, -1.5, 0), new THREE.MeshBasicMaterial()); envScene.add(envSky, envGround);
-  let envRT = null; scene.fog = new THREE.FogExp2(0xffffff, .0011);
+  const envs = {}; scene.fog = new THREE.FogExp2(0xffffff, .0011);
 
   /* 光 */
   const sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.shadow.mapSize.setScalar(touch ? 2048 : 4096); Object.assign(sun.shadow.camera, { left: -23, right: 23, top: 21, bottom: -21, near: 1, far: 90 }); sun.shadow.bias = -.0004; sun.shadow.normalBias = .035; sun.target.position.set(0, 1, 8); scene.add(sun, sun.target);
@@ -587,7 +595,7 @@ function start() {
   let time = 'day';
   function setTime(k) {
     time = k; const t = TIMES[k]; skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); skyU.glow.value.set(t.glow); skyU.sun.value.set(...t.sun); envGround.material.color.set(t.ground);
-    skyU.top.value.set(t.eTop); skyU.hor.value.set(t.eHor); const old = envRT; envRT = pm.fromScene(envScene, .02); old?.dispose(); skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); fires.forEach(f => f.visible = k !== 'day');
+    skyU.top.value.set(t.eTop); skyU.hor.value.set(t.eHor); const envRT = envs[k] ??= pm.fromScene(envScene, .02); skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); fires.forEach(f => f.visible = k !== 'day');
     for (const m of mats) if (m.isMeshStandardMaterial) { m.envMap = envRT.texture; m.envMapIntensity = t.env * m.userData.occ; if (m.name === 'glow' || m.name === 'strip') m.emissiveIntensity = t.em; if (m.name === 'ember') m.emissiveIntensity = k === 'day' ? 0 : 3; }
     M.mosaic.emissive.set(0x2a62c8); M.mosaic.emissiveIntensity = k === 'night' ? .35 : k === 'dusk' ? .12 : 0;
     sun.position.set(...t.sun).add(sun.target.position); sun.color.set(t.sc); sun.intensity = t.si; lamps.forEach(l => l.intensity = l.userData.i * t.lamp);
@@ -654,28 +662,50 @@ function start() {
   /* 描画 */
   let composer, ao; const useAO = !touch;
   if (useAO) { composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })); composer.addPass(new RenderPass(scene, camera)); ao = new GTAOPass(scene, camera, 4, 4); ao.updateGtaoMaterial({ radius: .32, distanceExponent: 1.6, thickness: .25, scale: 1, samples: 12 }); ao.blendIntensity = .8; composer.addPass(ao); composer.addPass(new OutputPass()); }
-  let dpr = Math.min(devicePixelRatio || 1, touch ? 1.75 : 2);
-  function size() { const w = root.clientWidth, h = root.clientHeight; if (!w || !h) return; renderer.setPixelRatio(dpr); renderer.setSize(w, h, false); composer?.setPixelRatio(dpr); composer?.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  let dpr = Math.min(devicePixelRatio || 1, touch ? 1.75 : 2), W = 1, H = 1;
+  function size() { const w = root.clientWidth, h = root.clientHeight; if (!w || !h) return; W = w; H = h; renderer.setPixelRatio(dpr); renderer.setSize(w, h, false); composer?.setPixelRatio(dpr); composer?.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
   new ResizeObserver(size).observe(root); size();
-  let seen = true, last = 0, slow = 0, n = 0; new IntersectionObserver(([e]) => { seen = e.isIntersecting; }).observe(root);
+  let doorN = 0, seen = true, last = 0, slow = 0, n = 0; new IntersectionObserver(([e]) => { seen = e.isIntersecting; }).observe(root);
   const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2, tmp = V(0, 0, 0);
+  /* スマホ：60fps に届かなければ解像度を少しずつ下げる。下げても速くならない（省電力などで上限がある）ときは元に戻す */
+  let sum = 0, cnt = 0, from = null, capped = 0;
+  function tune(raw) {
+    if (raw > .25) return; sum += raw; if (++cnt < 30) return; const avg = sum / cnt; sum = cnt = 0;
+    if (avg < .0215 || avg < capped * 1.3) { from = null; return; }
+    if (dpr > 1) { from ??= { dpr, avg }; dpr = Math.max(1, dpr - .25); size(); }
+    else if (from) { if (avg > from.avg * .93) { dpr = from.dpr; capped = avg; size(); } from = null; }
+  }
+  /* スマホ：止まっている間は水面だけなので 30fps に落とし、発熱による速度低下を防ぐ */
+  let busy = 0, wasBusy = false; const cp0 = V(0, 0, 0), cq0 = new THREE.Quaternion();
+  const active = now => { if (down || move || keys.size || cp0.distanceToSquared(camera.position) > 1e-8 || 1 - Math.abs(cq0.dot(camera.quaternion)) > 1e-9 || Object.values(fade).some(f => f.t !== f.to) || doors.some(d => d.userData.t !== d.userData.to)) busy = now; cp0.copy(camera.position); cq0.copy(camera.quaternion); return now - busy < 1000; };
+  root.addEventListener('pointerdown', () => { busy = performance.now(); }); canvas.addEventListener('pointermove', () => { busy = performance.now(); });
   function frame(now) {
-    requestAnimationFrame(frame); if (!seen || document.hidden) { last = now; return; } const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now;
+    requestAnimationFrame(frame); if (!seen || document.hidden) { last = now; wasBusy = false; return; }
+    if (touch) { const b = active(now); if (!b && now - last < 30) { wasBusy = false; return; } if (b && wasBusy) tune((now - last) / 1000); wasBusy = b; }
+    const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now;
     // 重い端末では解像度を下げる
-    if (n++ > 20) { slow = raw > .036 ? slow + 1 : Math.max(0, slow - .5); if (slow > 45 && dpr > 1) { dpr = Math.max(1, dpr - .5); slow = 0; size(); } else if (slow > 90 && ao?.enabled) { ao.enabled = false; slow = 0; } }
+    if (!touch && n++ > 20) { slow = raw > .036 ? slow + 1 : Math.max(0, slow - .5); if (slow > 45 && dpr > 1) { dpr = Math.max(1, dpr - .5); slow = 0; size(); } else if (slow > 90 && ao?.enabled) { ao.enabled = false; slow = 0; } }
     if (!calm) { const t = now / 1000; caus.uniforms.t.value = t; M.water.normalMap.offset.set(t * .018, t * .012); M.sea.normalMap.offset.set(t * .006, -t * .012); if (fireL.intensity) fireL.intensity = fireL.userData.i * TIMES[time].lamp * (.85 + .15 * Math.sin(t * 9) * Math.sin(t * 5.3)); }
-    for (const k in fade) { const f = fade[k]; if (f.t === f.to) continue; f.t = THREE.MathUtils.clamp(f.t + Math.sign(f.to - f.t) * dt / .7, 0, 1); const u = ease(f.t); G[k].visible = f.t < 1; if (k !== 'near') G[k].position.y = u * 2.2; f.mats.forEach(m => { const tr = f.t > 0 || m.userData.tr; if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; } m.opacity = m.userData.o * (1 - u); }); if (f.t === f.to) renderer.shadowMap.needsUpdate = true; }
-    for (const d of doors) { const u = d.userData; if (u.t === u.to) continue; u.t = calm ? u.to : THREE.MathUtils.clamp(u.t + Math.sign(u.to - u.t) * dt / .6, 0, 1); d.rotation.y = u.shut + (u.open - u.shut) * ease(u.t); renderer.shadowMap.needsUpdate = true; }
+    for (const k in fade) { const f = fade[k]; if (f.t === f.to) continue; f.t = THREE.MathUtils.clamp(f.t + Math.sign(f.to - f.t) * dt / .7, 0, 1); const u = ease(f.t); G[k].visible = f.t < 1; if (k !== 'near') G[k].position.y = u * 2.2; f.mats.forEach(m => { const tr = f.t > 0 || m.userData.tr; m.transparent = tr; m.opacity = m.userData.o * (1 - u); }); if (f.t === f.to) renderer.shadowMap.needsUpdate = true; }
+    for (const d of doors) { const u = d.userData; if (u.t === u.to) continue; u.t = calm ? u.to : THREE.MathUtils.clamp(u.t + Math.sign(u.to - u.t) * dt / .6, 0, 1); d.rotation.y = u.shut + (u.open - u.shut) * ease(u.t); if (!touch || u.t === u.to || doorN++ % 3 === 0) renderer.shadowMap.needsUpdate = true; }
     if (!look && !move && cutNow === 'all') { const q = camera.position, o = orbit.target; fade.near.to = Math.abs(q.x - o.x) / q.distanceTo(o) > .64 ? 1 : 0; } // 横から見るときは隣の棟をどける
     if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = e1.y; pitch = e1.x; } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
     else if (look) { walk(dt); camera.quaternion.setFromEuler(e1.set(pitch, yaw, 0)); camera.fov += (fovBase - camera.fov) * .2; } else { orbit.update(); if (camera.position.y < .5) camera.position.y = .5; }
     { const c = camera.position, inside = look && Math.abs(c.x) < 4.85 && c.z > .9 && c.z < 8.35, T = TIMES[time], want = T.exp * (inside && time === 'day' ? 1.42 : 1); renderer.toneMappingExposure += (want - renderer.toneMappingExposure) * (calm ? 1 : .06); } // 目が慣れるように明るさを合わせる
     camera.updateProjectionMatrix(); sky.position.copy(camera.position);
     if (composer) composer.render(); else renderer.render(scene, camera);
-    const w = root.clientWidth, h = root.clientHeight; for (const t of tags) { tmp.copy(t.p).project(camera); t.el.style.transform = `translate(${(tmp.x + 1) / 2 * w}px,${(1 - tmp.y) / 2 * h}px) translate(-50%,-50%)`; t.el.style.opacity = !move && tmp.z < 1 ? 1 : 0; }
+    const w = W, h = H; for (const t of tags) { tmp.copy(t.p).project(camera); t.el.style.transform = `translate(${(tmp.x + 1) / 2 * w}px,${(1 - tmp.y) / 2 * h}px) translate(-50%,-50%)`; t.el.style.opacity = !move && tmp.z < 1 ? 1 : 0; }
   }
   setTime('day'); const h0 = location.hash.slice(1); if (VIEWS[h0]) setView(h0, true); else if (CUTCAM[h0]) setCut(h0, true, true); else { camera.position.set(-15, 15, 44); camera.lookAt(0, 1, 9); setView('sea'); }
-  requestAnimationFrame(t => { last = t; frame(t); setTimeout(() => msg.classList.add('off'), 120); });
+  const begin = () => requestAnimationFrame(t => { last = busy = t; frame(t); setTimeout(() => msg.classList.add('off'), 120); });
+  // スマホ：シェーダー・模様・形を先に全部送り、動き出してからの引っかかりをなくす
+  if (touch) {
+    for (const m of mats) for (const x of [m.map, m.normalMap]) if (x) x.anisotropy = Math.min(x.anisotropy, 4);
+    Promise.race([renderer.compileAsync(scene, camera), new Promise(r => setTimeout(r, 6000))]).catch(() => {}).then(() => {
+      const undo = []; scene.traverse(o => { undo.push([o, o.visible, o.frustumCulled]); if (!o.isLight) o.visible = true; o.frustumCulled = false; });
+      renderer.render(scene, camera); for (const [o, v, f] of undo) { o.visible = v; o.frustumCulled = f; } renderer.shadowMap.needsUpdate = true;
+    }).catch(console.error).then(begin);
+  } else begin();
   window.tsuda3d = { setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
 }
 setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = 'この端末では3Dを表示できませんでした。別のブラウザでお試しください。'; } }, 30);
