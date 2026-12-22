@@ -12,9 +12,13 @@ const msg = $('.msg'), note = $('.note');
 /* 光の計算を省く：届かない照明と裏向きの面は結果が 0 なので、明るさも影も計算しない（見た目は同じ） */
 {
   const swap = (re, to) => { const C = THREE.ShaderChunk, k = 'lights_fragment_begin'; if (!re.test(C[k])) console.warn('three の更新で光の省略が効いていません'); C[k] = C[k].replace(re, to); };
-  swap(/(pointLight = pointLights\[ i \];)([\s\S]*?RE_Direct\([^;]*;)/, '$1\nif ( distance( pointLight.position, geometryPosition ) < pointLight.distance && dot( pointLight.position - geometryPosition, geometryNormal ) > 0. ) {$2\n}');
-  swap(/(directLight\.visible && receiveShadow)( \) \? getShadow\( directionalShadowMap)/, '$1 && dot( directLight.direction, geometryNormal ) > 0.$2');
-  for (const k of ['physical', 'basic']) THREE.ShaderLib[k].vertexShader = 'invariant gl_Position;\n' + THREE.ShaderLib[k].vertexShader; // 下の draw の2回の描画で位置をぴったり合わせる
+  swap(/(pointLight = pointLights\[ i \];)([\s\S]*?RE_Direct\([^;]*;)/, '$1\nvec3 toL = pointLight.position - geometryPosition; if ( dot( toL, toL ) < pointLight.distance * pointLight.distance && dot( toL, geometryNormal ) > 0. ) {$2\n}');
+  THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace('PointLight pointLight;', 'PointLight pointLight; vec3 toL;').replace('vec3 toL = pointLight', 'toL = pointLight');
+  // スマホ：影は四隅を先に調べ、ふちにかかるところだけ細かくならす
+  if (touch) THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace(/(#elif defined\( SHADOWMAP_TYPE_PCF_SOFT \)[\s\S]*?uv -= f \* texelSize;)([\s\S]*?)(#elif defined\( SHADOWMAP_TYPE_VSM \))/, `$1
+    vec2 far2 = 2.0 * texelSize; float corners = texture2DCompare( shadowMap, uv - texelSize, shadowCoord.z ) + texture2DCompare( shadowMap, uv + far2, shadowCoord.z ) + texture2DCompare( shadowMap, uv + vec2( - dx, far2.y ), shadowCoord.z ) + texture2DCompare( shadowMap, uv + vec2( far2.x, - dy ), shadowCoord.z );
+    if ( corners < 0.5 ) shadow = 0.0; else if ( corners > 3.5 ) shadow = 1.0; else {$2}
+    $3`);
 }
 
 function start() {
@@ -30,8 +34,42 @@ function start() {
   const person = makePerson(); scene.add(person); person.traverse(o => { if (o.material) mats.add(o.material); });
   site.traverse(o => { if (o.material) mats.add(o.material); });
   const keepAlpha = s => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'gl_FragColor = vec4( outgoingLight, diffuseColor.a );'); }; // 透明の切り替えで再コンパイルしない（回転中の引っかかり防止）
+  /* スマホ：ざらっとした面は、ほとんど見えない映り込みを「わずかな白み」で置き換えて計算を減らす */
+  // 空の明るさは、時間帯ごとに9個の係数（球面調和）へまとめておき、画像を引かずに求める
+  const SH = { value: Array.from({ length: 9 }, () => V(0, 0, 0)) }, shs = {};
+  function skySH(t) {
+    const c = [], n = 4000, C = h => new THREE.Color(h), top = C(t.eTop), hor = C(t.eHor), glow = C(t.glow), gr = C(t.ground), sd = V(...t.sun).normalize(), d = V(0, 0, 0), q = C(0); for (let i = 0; i < 9; i++) c.push(V(0, 0, 0));
+    for (let i = 0; i < n; i++) {
+      const y = 1 - (i + .5) / n * 2, r = Math.sqrt(1 - y * y), a = i * 2.399963; d.set(Math.cos(a) * r, y, Math.sin(a) * r);
+      if (y < -.03) q.copy(gr); else { q.copy(hor).lerp(top, Math.pow(Math.max(0, y), .52)); const g = Math.max(0, d.dot(sd)), k = Math.pow(g, 6) * .35 + Math.pow(g, 60) * .5; q.r += glow.r * k; q.g += glow.g * k; q.b += glow.b * k; }
+      const { x, z } = d, b = [.282095, .488603 * y, .488603 * z, .488603 * x, 1.092548 * x * y, 1.092548 * y * z, .315392 * (3 * z * z - 1), 1.092548 * x * z, .546274 * (x * x - y * y)]; for (let j = 0; j < 9; j++) { const w = b[j] * 4 * Math.PI / n; c[j].x += q.r * w; c[j].y += q.g * w; c[j].z += q.b * w; }
+    }
+    return c;
+  }
+  const soft = s => { s.uniforms.skySH = SH; s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_maps>', `{ vec3 wn = inverseTransformDirection( normal, viewMatrix ); iblIrradiance += max( vec3( 0. ), shGetIrradianceAt( wn, skySH ) ) * envMapIntensity; }`).replace('#include <lights_physical_pars_fragment>', '#include <lights_physical_pars_fragment>\n uniform vec3 skySH[ 9 ];'); s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
+    void RE_Direct_Soft( const in IncidentLight l, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight r ) { r.directDiffuse += saturate( dot( n, l.direction ) ) * l.color * RECIPROCAL_PI * ( m.diffuseColor + .035 ); }
+    void RE_IndirectSpecular_Soft( const in vec3 rad, const in vec3 irr, const in vec3 crad, const in vec3 p, const in vec3 n, const in vec3 v, const in vec3 cn, const in PhysicalMaterial m, inout ReflectedLight r ) { r.indirectDiffuse += irr * RECIPROCAL_PI * ( m.diffuseColor * .96 + .035 ); }
+    #undef RE_Direct
+    #define RE_Direct RE_Direct_Soft
+    #undef RE_IndirectSpecular
+    #define RE_IndirectSpecular RE_IndirectSpecular_Soft`); };
+  // スマホ：照明も、その場所に届くものだけを計算する（番号は下の lamp を書いた順）
+  const LIT = { base: [0, 1, 9, 10, 11, 12], f1: [0, 1, 2, 3, 4, 8], r1: [0, 1, 2, 3, 4, 8, 9, 10], f2: [5, 6, 7], r2: [5, 6, 7], near: [], site: [] };
+  const lighten = (m, area, alpha) => {
+    const extra = area === 'near' || area === 'site' ? [] : /ceiling/.test(m.name) ? (area === 'f2' ? [0, 1, 2, 3, 4, 8] : [0, 1]) : /siding|trim|roof|soffit|terraceWall|column|foundation|curtain|glass/i.test(m.name) ? [0, 1, 9, 10] : [],
+      list = [...new Set([...(area === 'f2' && /ceiling/.test(m.name) ? [] : LIT[area]), ...extra])].sort((a, b) => a - b), easy = m.roughness >= .6 && !m.metalness && !m.userData.tr && !m.transparent;
+    m.onBeforeCompile = s => {
+      const chunk = THREE.ShaderChunk.lights_fragment_begin.replace(/#pragma unroll_loop_start\s+for \( int i = 0; i < NUM_POINT_LIGHTS; i \+\+ \) \{([\s\S]*?)\}\s*#pragma unroll_loop_end/, (_, body) => list.map(i => `{${body.replace(/#if defined\( USE_SHADOWMAP \)[\s\S]*?#endif/, '').replace(/\[ i \]/g, `[ ${i} ]`)}}`).join('\n'));
+      s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', chunk); if (easy) soft(s); if (alpha) keepAlpha(s);
+    };
+    m.customProgramCacheKey = () => `${list}|${easy}|${alpha}`;
+  };
+  if (touch) { // 場所ごとに材質を分ける（外せる部分は下で分ける）
+    for (const [area, g] of [['f1', G.f1], ['site', site]]) { const made = new Map(); g.traverse(o => { const m = o.material; if (!m?.isMeshStandardMaterial) return; if (!made.has(m)) { const c = m.clone(); c.name = m.name; c.userData = { ...m.userData }; lighten(c, area, false); made.set(m, c); mats.add(c); } o.material = made.get(m); }); }
+    G.base.traverse(o => { if (o.material?.isMeshStandardMaterial) lighten(o.material, 'base', false); });
+  }
   const fade = {}; // 外せる部分は材質を分け、持ち上げながら薄くする
-  for (const k of ['r1', 'f2', 'r2', 'near']) { fade[k] = { t: 0, to: 0, mats: [] }; G[k].traverse(o => { if (!o.material) return; const m = o.material.clone(); m.userData = { ...o.material.userData, o: m.opacity, tr: m.transparent }; m.name = o.material.name; m.onBeforeCompile = keepAlpha; o.material = m; mats.add(m); fade[k].mats.push(m); }); }
+  for (const k of ['r1', 'f2', 'r2', 'near']) { fade[k] = { t: 0, to: 0, mats: [] }; G[k].traverse(o => { if (!o.material) return; const m = o.material.clone(); m.userData = { ...o.material.userData, o: m.opacity, tr: m.transparent }; m.name = o.material.name; if (touch && m.isMeshStandardMaterial) lighten(m, k, true); else m.onBeforeCompile = keepAlpha; o.material = m; mats.add(m); fade[k].mats.push(m); }); }
   for (const m of mats) if (m.userData.occ === undefined) m.userData.occ = 1;
 
   /* 空 */
@@ -56,7 +94,7 @@ function start() {
   let time = 'day';
   function setTime(k) {
     time = k; const t = TIMES[k]; skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); skyU.glow.value.set(t.glow); skyU.sun.value.set(...t.sun); envGround.material.color.set(t.ground);
-    skyU.top.value.set(t.eTop); skyU.hor.value.set(t.eHor); const envRT = envs[k] ??= pm.fromScene(envScene, .02); skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); fires.forEach(f => f.visible = k !== 'day');
+    skyU.top.value.set(t.eTop); skyU.hor.value.set(t.eHor); SH.value = shs[k] ??= skySH(t); const envRT = envs[k] ??= pm.fromScene(envScene, .02); skyU.top.value.set(t.top); skyU.hor.value.set(t.hor); fires.forEach(f => f.visible = k !== 'day');
     for (const m of mats) if (m.isMeshStandardMaterial) { m.envMap = envRT.texture; m.envMapIntensity = t.env * m.userData.occ; if (m.name === 'glow' || m.name === 'strip') m.emissiveIntensity = t.em; if (m.name === 'ember') m.emissiveIntensity = k === 'day' ? 0 : 3; }
     M.mosaic.emissive.set(0x2a62c8); M.mosaic.emissiveIntensity = k === 'night' ? .35 : k === 'dusk' ? .12 : 0;
     sun.position.set(...t.sun).add(sun.target.position); sun.color.set(t.sc); sun.intensity = t.si; lamps.forEach(l => l.intensity = l.userData.i * t.lamp);
@@ -84,7 +122,7 @@ function start() {
   function mark(set, v) { root.querySelectorAll(`[data-set=${set}] button`).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); }
 
   const orbit = new OrbitControls(camera, canvas); Object.assign(orbit, { enableDamping: !calm, dampingFactor: .08, minDistance: 3, maxDistance: 62, maxPolarAngle: 1.52, zoomSpeed: .7 });
-  let look = false, yaw = 0, pitch = 0, move = null, fovBase = 45;
+  let look = false, yaw = 0, pitch = 0, aim = { y: 0, p: 0, vy: 0, vp: 0, at: 0 }, move = null, fovBase = 45;
   const wide = () => { const a = camera.aspect; return a < 1 ? 1 + (1 - a) * 1.15 : 1; }; // 縦長画面では引いて見せる
   const e1 = new THREE.Euler(0, 0, 0, 'YXZ');
   function go(v, quick) {
@@ -104,19 +142,25 @@ function start() {
   const solids = () => { const a = []; for (const k of ['base', 'f1', 'r1', 'f2', 'r2']) if (G[k].visible) a.push(...G[k].children.filter(o => o.name.includes('|') && !/water|glass$/.test(o.name))); for (const d of doors) if (d.parent.visible) a.push(...d.children); return a; };
   const fingers = new Map(), gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }; let pinch = null; // 室内では2本指で拡大
   for (const k of ['pointerup', 'pointercancel']) canvas.addEventListener(k, e => { fingers.delete(e.pointerId); if (pinch) { down = null; if (!fingers.size) pinch = null; } });
-  canvas.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (look && fingers.size === 2) { pinch = { d: gap(), f: fovBase }; canvas.setPointerCapture(e.pointerId); return; } down = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; if (look) canvas.setPointerCapture(e.pointerId); });
-  canvas.addEventListener('pointermove', e => { if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pinch) { if (look && fingers.size === 2) fovBase = THREE.MathUtils.clamp(pinch.f * pinch.d / Math.max(1, gap()), 25, 85); return; } if (!down || !look || move) return; const s = camera.fov / root.clientHeight * Math.PI / 180; yaw += (e.clientX - down.x) * s; pitch = THREE.MathUtils.clamp(pitch + (e.clientY - down.y) * s, -1.35, 1.35); down.x = e.clientX; down.y = e.clientY; });
+  canvas.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (look && fingers.size === 2) { pinch = { d: gap(), f: fovBase }; canvas.setPointerCapture(e.pointerId); return; } aim.vy = aim.vp = 0; aim.at = e.timeStamp; down = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; if (look) canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e => { if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pinch) { if (look && fingers.size === 2) fovBase = THREE.MathUtils.clamp(pinch.f * pinch.d / Math.max(1, gap()), 25, 85); return; } if (!down || !look || move) return; const s = camera.fov / root.clientHeight * Math.PI / 180 * (touch ? 2 : 1), dy = (e.clientX - down.x) * s, dp = (e.clientY - down.y) * s, gapT = Math.max(.004, (e.timeStamp - aim.at) / 1000), w = Math.min(1, gapT * 25);
+    aim.y += dy; aim.p = THREE.MathUtils.clamp(aim.p + dp, -1.35, 1.35); aim.vy += (dy / gapT - aim.vy) * w; aim.vp += (dp / gapT - aim.vp) * w; aim.at = e.timeStamp; down.x = e.clientX; down.y = e.clientY; });
   canvas.addEventListener('pointercancel', () => { down = null; });
   canvas.addEventListener('pointerup', e => {
-    const d = down; down = null; if (!d || !look || move || Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 6) return;
+    const d = down; down = null; if (calm || e.timeStamp - aim.at > 80) aim.vy = aim.vp = 0; if (!d || !look || move || Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 6) return;
     const r = canvas.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera); ray.far = 14;
     const h = ray.intersectObjects(solids(), false)[0]; if (h?.object.userData.door) { const u = h.object.userData.door.userData; if (h.distance < 6) u.to = 1 - u.to; return; } if (mode === 'tp' || !h || !FLOOR.test(h.object.name) || h.face.normal.y < .9) return;
     move = { a: camera.position.clone(), b: h.point.clone().add(V(0, 1.55, 0)), qa: camera.quaternion.clone(), qb: camera.quaternion.clone(), fa: camera.fov, fb: camera.fov, t: calm ? 1 : 0, d: .8 }; mark('view', '');
   });
   canvas.addEventListener('wheel', e => { if (!look) return; e.preventDefault(); fovBase = THREE.MathUtils.clamp(fovBase + e.deltaY * .03, 35, 85); }, { passive: false });
   canvas.addEventListener('keydown', e => { if (look && /^(Arrow|Key[WASD])/.test(e.code)) { keys.add(e.code); e.preventDefault(); } }); addEventListener('keyup', e => keys.delete(e.code)); canvas.addEventListener('blur', () => keys.clear());
+  /* 見まわし：指の動きをならし、離したあとも少し流れて止まる */
+  function turn(dt) {
+    if (!down) { aim.y += aim.vy * dt; aim.p = THREE.MathUtils.clamp(aim.p + aim.vp * dt, -1.35, 1.35); const f = Math.exp(-dt * 5); aim.vy *= f; aim.vp *= f; }
+    const k = calm ? 1 : 1 - Math.exp(-dt * 24); yaw += (aim.y - yaw) * k; pitch += (aim.p - pitch) * k;
+  }
   /* 歩く：fp は自分の目線、tp は後ろから。スティック・ゲームパッド・キーボードで動く */
-  const EYE = 1.55, me = person, feet = V(0, 0, 0), stick = $('.stick'), knob = $('.stick i'), push = { x: 0, y: 0 }; let mode = null, solid3 = null, eyeY = 0, back = 0, face = 0, padView = false;
+  const EYE = 1.55, me = person, feet = V(0, 0, 0), stick = $('.stick'), knob = $('.stick i'), push = { x: 0, y: 0 }, go2 = { x: 0, z: 0 }; let mode = null, solid3 = null, eyeY = 0, back = 0, face = 0, padView = false;
   function setWalk(k) {
     if (mode && !move) { mode = k; } else {
       solid3 ??= makeSolid([...['base', 'f1', 'r1', 'f2', 'r2', 'near'].flatMap(g => G[g].children.filter(o => o.isMesh && o.name.includes('|') && !/water|glass$/.test(o.name)).map(mesh => ({ mesh, dy: G[g].position.y }))), ...site.children.filter(o => o.isMesh && !o.isInstancedMesh && o.receiveShadow).map(mesh => ({ mesh, dy: 0 }))]);
@@ -127,25 +171,26 @@ function start() {
     }
     stick.hidden = false; mark('walk', k); note.textContent = `${touch ? 'スティック' : 'スティックか W A S D キー'}で歩く。ドラッグで見まわす。ドアは近づくと開く`;
   }
-  function endWalk() { if (!mode) return; mode = null; me.visible = false; stick.hidden = true; push.x = push.y = 0; knob.style.transform = ''; mark('walk', ''); }
+  function endWalk() { if (!mode) return; mode = null; go2.x = go2.z = 0; me.visible = false; stick.hidden = true; push.x = push.y = 0; knob.style.transform = ''; mark('walk', ''); }
   { let id = null; const at = e => { const r = stick.getBoundingClientRect(), R = r.width / 2 - 20, x = (e.clientX - r.left - r.width / 2) / R, y = (e.clientY - r.top - r.height / 2) / R, l = Math.max(1, Math.hypot(x, y)); push.x = x / l; push.y = y / l; knob.style.transform = `translate(${push.x * R}px,${push.y * R}px)`; };
     stick.addEventListener('pointerdown', e => { if (id !== null) return; id = e.pointerId; stick.setPointerCapture(id); at(e); e.preventDefault(); }); stick.addEventListener('pointermove', e => { if (e.pointerId === id) at(e); });
     for (const k of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(k, e => { if (e.pointerId !== id) return; id = null; push.x = push.y = 0; knob.style.transform = ''; }); }
   const dead = v => Math.abs(v) < .16 ? 0 : (v - Math.sign(v) * .16) / .84;
   function walk(dt) {
     if (!mode) { if (keys.size) setWalk('fp'); return; }
-    const k = c => keys.has(c) ? 1 : 0; let sx = push.x + k('KeyD') - k('KeyA'), sy = push.y + k('KeyS') + k('ArrowDown') - k('KeyW') - k('ArrowUp'); yaw += (k('ArrowLeft') - k('ArrowRight')) * dt * 1.6;
+    const k = c => keys.has(c) ? 1 : 0; let sx = push.x + k('KeyD') - k('KeyA'), sy = push.y + k('KeyS') + k('ArrowDown') - k('KeyW') - k('ArrowUp'); aim.y += (k('ArrowLeft') - k('ArrowRight')) * dt * 1.6;
     const pad = [...(navigator.getGamepads?.() || [])].find(p => p?.connected && p.axes.length >= 2);
-    if (pad) { sx += dead(pad.axes[0]); sy += dead(pad.axes[1]); yaw -= dead(pad.axes[2] || 0) * dt * 2.4; pitch = THREE.MathUtils.clamp(pitch - dead(pad.axes[3] || 0) * dt * 1.8, -1.35, 1.35); const b = !!pad.buttons[3]?.pressed; if (b && !padView) setWalk(mode === 'fp' ? 'tp' : 'fp'); padView = b; } // Y / △ で視点を切り替え
-    const l = Math.hypot(sx, sy), x0 = feet.x, z0 = feet.z;
-    if (l > .05) {
-      const v = 2.2 * dt / Math.max(1, l), c = Math.cos(yaw), s = Math.sin(yaw), dx = (sx * c + sy * s) * v, dz = (-sx * s + sy * c) * v; solid3.step(feet, dx, dz);
+    if (pad) { sx += dead(pad.axes[0]); sy += dead(pad.axes[1]); aim.y -= dead(pad.axes[2] || 0) * dt * 2.4; aim.p = THREE.MathUtils.clamp(aim.p - dead(pad.axes[3] || 0) * dt * 1.8, -1.35, 1.35); const b = !!pad.buttons[3]?.pressed; if (b && !padView) setWalk(mode === 'fp' ? 'tp' : 'fp'); padView = b; } // Y / △ で視点を切り替え
+    const l = Math.hypot(sx, sy), x0 = feet.x, z0 = feet.z, v = l > .05 ? 2.2 / Math.max(1, l) : 0, c = Math.cos(yaw), s = Math.sin(yaw), ac = 1 - Math.exp(-dt * 9);
+    go2.x += ((sx * c + sy * s) * v - go2.x) * ac; go2.z += ((-sx * s + sy * c) * v - go2.z) * ac; // すっと歩き出し、すっと止まる
+    if (Math.hypot(go2.x, go2.z) > .03) {
+      const dx = go2.x * dt, dz = go2.z * dt; solid3.step(feet, dx, dz);
       const want = Math.atan2(-dx, -dz), diff = Math.atan2(Math.sin(want - face), Math.cos(want - face)); face += diff * Math.min(1, dt * 10);
       for (const d of doors) { d.getWorldPosition(tmp); if (Math.abs(tmp.y - feet.y) < .6 && Math.hypot(tmp.x - feet.x, tmp.z - feet.z) < 1.5) d.userData.to = 1; }
     }
     eyeY += (feet.y - eyeY) * Math.min(1, dt * 12); const h = eyeY + EYE; camera.position.set(feet.x, h, feet.z);
     if (mode === 'tp') { // 後ろへ引く。壁があれば手前で止める
-      const cp = Math.cos(pitch), bx = Math.sin(yaw) * cp, by = -Math.sin(pitch), bz = Math.cos(yaw) * cp, free = Math.min(2.7, solid3.ray(feet.x, h, feet.z, bx, by, bz, 2.9) - .2); back = Math.max(0, Math.min(free, back + dt * 5)); camera.position.set(feet.x + bx * back, h + by * back, feet.z + bz * back);
+      const cp = Math.cos(pitch), bx = Math.sin(yaw) * cp, by = -Math.sin(pitch), bz = Math.cos(yaw) * cp, free = Math.min(2.7, solid3.ray(feet.x, h, feet.z, bx, by, bz, 2.9) - .2); back = Math.max(0, back + (free - back) * (1 - Math.exp(-dt * (free < back ? 25 : 4)))); camera.position.set(feet.x + bx * back, h + by * back, feet.z + bz * back);
       me.position.set(feet.x, eyeY, feet.z); me.rotation.y = face; me.visible = back > .75; me.userData.pose(Math.hypot(feet.x - x0, feet.z - z0), dt);
     } else { me.visible = false; back = 0; }
   }
@@ -154,13 +199,15 @@ function start() {
   let composer, ao; const useAO = !touch;
   if (useAO) { composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })); composer.addPass(new RenderPass(scene, camera)); ao = new GTAOPass(scene, camera, 4, 4); ao.updateGtaoMaterial({ radius: .32, distanceExponent: 1.6, thickness: .25, scale: 1, samples: 12 }); ao.blendIntensity = .8; composer.addPass(ao); composer.addPass(new OutputPass()); }
   /* スマホ：先に建物の奥行きだけを描き、壁や家具に隠れる面の色を計算しない（近づくほど効く）。Apple の GPU は自前で同じことをするので不要 */
-  const pre = touch && !/iPhone|iPad|Macintosh/.test(navigator.userAgent), solid = [], depthM = new THREE.MeshBasicMaterial({ colorWrite: false, fog: false });
-  if (pre) { for (const g of Object.values(G)) g.traverse(o => { if (o.isMesh && o.material.isMeshStandardMaterial) solid.push(o); }); scene.traverse(o => { if (o.isLight) o.layers.enable(1); }); }
+  let pre = touch && !/iPhone|iPad|Macintosh/.test(navigator.userAgent); const shells = [], depthM = new THREE.MeshBasicMaterial({ colorWrite: false, fog: false }), shellScene = new THREE.Scene();
+  if (touch) for (const g of Object.values(G)) { // 階ごとに1つの形へまとめ、描画の指示を減らす
+    const list = g.children.filter(o => o.isMesh && o.name.includes('|') && o.material.isMeshStandardMaterial && !o.material.transparent).map(o => new THREE.BufferGeometry().setAttribute('position', o.geometry.attributes.position)); if (!list.length) continue;
+    const o = new THREE.Mesh(mergeGeometries(list, false), depthM); o.matrixAutoUpdate = false; shellScene.add(o); shells.push([o, g]);
+  }
   function draw() {
     if (pre) {
-      for (const o of solid) if (o.material.transparent) o.layers.disable(1); else o.layers.enable(1);
-      const sm = renderer.shadowMap, up = sm.needsUpdate; sm.needsUpdate = false; scene.overrideMaterial = depthM; camera.layers.set(1); renderer.render(scene, camera);
-      scene.overrideMaterial = null; camera.layers.set(0); sm.needsUpdate = up; renderer.autoClear = false;
+      for (const [o, g] of shells) { o.visible = g.visible && !(fade[g.name]?.t > 0); g.updateMatrix(); o.matrix.copy(g.matrix); o.matrixWorldNeedsUpdate = true; }
+      const sm = renderer.shadowMap, up = sm.needsUpdate; sm.needsUpdate = false; renderer.render(shellScene, camera); sm.needsUpdate = up; renderer.autoClear = false;
     }
     renderer.render(scene, camera); renderer.autoClear = true;
   }
@@ -170,19 +217,23 @@ function start() {
   let doorN = 0, seen = true, last = 0, slow = 0, n = 0; new IntersectionObserver(([e]) => { seen = e.isIntersecting; }).observe(root);
   const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2, tmp = V(0, 0, 0);
   /* スマホ：60fps に届かなければ解像度を少しずつ下げる。下げても速くならない（省電力などで上限がある）ときは元に戻す */
-  const top = dpr; let sum = 0, cnt = 0, from = null, capped = 0, good = false, ups = 0;
+  const top = dpr, save = () => { try { localStorage.setItem('tsuda3d', JSON.stringify({ dpr, pre })); } catch {} }; let sum = 0, cnt = 0, from = null, capped = 0, good = false, ups = 0, trial = null, tried = false, fps = 0, tuneAt = Infinity; // 読み込み直後のもたつきは数えない
+  if (touch) try { const o = JSON.parse(localStorage.getItem('tsuda3d')); if (o) { dpr = Math.min(top, Math.max(1, +o.dpr || top)); pre = !!o.pre; size(); } } catch {} // 前回この端末に合った設定から始める
   function tune(raw) {
-    if (raw > .25) return; sum += raw; if (++cnt < 30) return; const avg = sum / cnt; sum = cnt = 0; good = avg < .0185;
+    if (raw > .25 || performance.now() < tuneAt) return; sum += raw; if (++cnt < (trial ? 32 : 16)) return; const avg = sum / cnt; sum = cnt = 0; good = avg < .0185; fps = 1 / avg;
+    if (trial) { if (avg > trial * .95) pre = !pre; trial = null; save(); return; } // 奥行きの先描きは、効く端末でだけ使う
     if (avg < .0215 || avg < capped * 1.3) { from = null; return; }
-    if (dpr > 1) { from ??= { dpr, avg }; dpr = Math.max(1, dpr - .25); size(); }
-    else if (from) { if (avg > from.avg * .93) { dpr = from.dpr; capped = avg; size(); } from = null; }
+    if (!tried) { tried = true; trial = avg; pre = !pre; return; }
+    if (dpr > 1) { from ??= { dpr, avg }; dpr = Math.max(1, Math.min(dpr - .25, Math.round(dpr * Math.sqrt(.0165 / avg) * 4) / 4)); size(); save(); }
+    else if (from) { if (avg > from.avg * .93) { dpr = from.dpr; capped = avg; size(); save(); } from = null; }
   }
   /* 重い場面で下げた解像度は、余裕が戻ったら手を止めたときに1段ずつ戻す */
-  function recover() { if (good && dpr < top && ups < 6) { ups++; dpr = Math.min(top, dpr + .25); size(); } good = false; }
+  function recover() { if (good && dpr < top && ups < 6) { ups++; dpr = Math.min(top, dpr + .25); size(); save(); } good = false; }
   /* スマホ：止まっている間は水面だけなので 30fps に落とし、発熱による速度低下を防ぐ */
   let busy = 0, wasBusy = false; const cp0 = V(0, 0, 0), cq0 = new THREE.Quaternion();
   const active = now => { if (down || move || keys.size || cp0.distanceToSquared(camera.position) > 1e-8 || 1 - Math.abs(cq0.dot(camera.quaternion)) > 1e-9 || Object.values(fade).some(f => f.t !== f.to) || doors.some(d => d.userData.t !== d.userData.to)) busy = now; cp0.copy(camera.position); cq0.copy(camera.quaternion); return now - busy < 1000; };
   root.addEventListener('pointerdown', () => { busy = performance.now(); }); canvas.addEventListener('pointermove', () => { busy = performance.now(); });
+  if (/[?&]stats/.test(location.search)) { const el = document.createElement('p'), g = renderer.getContext(), x = g.getExtension('WEBGL_debug_renderer_info'); el.className = 'stats'; root.append(el); setInterval(() => { el.textContent = `${fps.toFixed(0)}fps ×${dpr} 先描き${pre ? 'あり' : 'なし'} ${x ? g.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''}`; }, 500); } // ?stats で動作の速さを表示
   function frame(now) {
     requestAnimationFrame(frame); if (!seen || document.hidden) { last = now; wasBusy = false; return; }
     if (touch) { const b = active(now); if (!b && !wasBusy && now - last < 30) return; if (b && wasBusy) tune((now - last) / 1000); if (!b && wasBusy) recover(); wasBusy = b; }
@@ -193,15 +244,15 @@ function start() {
     for (const k in fade) { const f = fade[k]; if (f.t === f.to) continue; f.t = THREE.MathUtils.clamp(f.t + Math.sign(f.to - f.t) * dt / .7, 0, 1); const u = ease(f.t); G[k].visible = f.t < 1; if (k !== 'near') G[k].position.y = u * 2.2; f.mats.forEach(m => { const tr = f.t > 0 || m.userData.tr; m.transparent = tr; m.opacity = m.userData.o * (1 - u); }); if (f.t === f.to) renderer.shadowMap.needsUpdate = true; }
     for (const d of doors) { const u = d.userData; if (u.t === u.to) continue; u.t = calm ? u.to : THREE.MathUtils.clamp(u.t + Math.sign(u.to - u.t) * dt / .6, 0, 1); d.rotation.y = u.shut + (u.open - u.shut) * ease(u.t); if (!touch || u.t === u.to || doorN++ % 3 === 0) renderer.shadowMap.needsUpdate = true; }
     if (!look && !move && cutNow === 'all') { const q = camera.position, o = orbit.target; fade.near.to = Math.abs(q.x - o.x) / q.distanceTo(o) > .64 ? 1 : 0; } // 横から見るときは隣の棟をどける
-    if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = e1.y; pitch = e1.x; if (mode) { feet.copy(camera.position); feet.y -= EYE; feet.y = solid3.floor(feet.x, feet.y, feet.z) ?? feet.y; eyeY = camera.position.y - EYE; } } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
-    else if (look) { walk(dt); camera.quaternion.setFromEuler(e1.set(pitch, yaw, 0)); camera.fov += (fovBase - camera.fov) * .2; } else { orbit.update(); if (camera.position.y < .5) camera.position.y = .5; }
+    if (move) { move.t = Math.min(1, move.t + dt / move.d); const u = ease(move.t); camera.position.lerpVectors(move.a, move.b, u); camera.quaternion.slerpQuaternions(move.qa, move.qb, u); camera.fov = move.fa + (move.fb - move.fa) * u; if (move.t === 1) { if (look) { e1.setFromQuaternion(camera.quaternion); yaw = aim.y = e1.y; pitch = aim.p = e1.x; aim.vy = aim.vp = 0; if (mode) { feet.copy(camera.position); feet.y -= EYE; feet.y = solid3.floor(feet.x, feet.y, feet.z) ?? feet.y; eyeY = camera.position.y - EYE; } } else { orbit.target.copy(move.tgt); orbit.enabled = true; } move = null; } }
+    else if (look) { turn(dt); walk(dt); camera.quaternion.setFromEuler(e1.set(pitch, yaw, 0)); camera.fov += (fovBase - camera.fov) * .2; } else { orbit.dampingFactor = 1 - Math.exp(-dt * 5); orbit.update(); if (camera.position.y < .5) camera.position.y = .5; }
     { const c = camera.position, inside = look && Math.abs(c.x) < 4.85 && c.z > .9 && c.z < 8.35, T = TIMES[time], want = T.exp * (inside && time === 'day' ? 1.42 : 1); renderer.toneMappingExposure += (want - renderer.toneMappingExposure) * (calm ? 1 : .06); } // 目が慣れるように明るさを合わせる
     camera.updateProjectionMatrix(); sky.position.copy(camera.position);
     if (composer) composer.render(); else draw();
     const w = W, h = H; for (const t of tags) { tmp.copy(t.p).project(camera); t.el.style.transform = `translate(${(tmp.x + 1) / 2 * w}px,${(1 - tmp.y) / 2 * h}px) translate(-50%,-50%)`; t.el.style.opacity = !move && tmp.z < 1 ? 1 : 0; }
   }
   setTime('day'); const h0 = location.hash.slice(1); if (VIEWS[h0]) setView(h0, true); else if (CUTCAM[h0]) setCut(h0, true, true); else { camera.position.set(-15, 15, 44); camera.lookAt(0, 1, 9); setView('sea'); }
-  const begin = () => requestAnimationFrame(t => { last = busy = t; frame(t); setTimeout(() => msg.classList.add('off'), 120); });
+  const begin = () => requestAnimationFrame(t => { last = busy = t; tuneAt = t + 2000; frame(t); setTimeout(() => msg.classList.add('off'), 120); });
   // スマホ：シェーダー・模様・形を先に全部送り、動き出してからの引っかかりをなくす
   if (touch) {
     Promise.race([renderer.compileAsync(scene, camera), new Promise(r => setTimeout(r, 6000))]).catch(() => {}).then(() => {
@@ -209,6 +260,7 @@ function start() {
       draw(); for (const [o, v, f] of undo) { o.visible = v; o.frustumCulled = f; } renderer.shadowMap.needsUpdate = true;
     }).catch(console.error).then(begin);
   } else begin();
+  for (const o of [...Object.values(G).flatMap(g => g.children.filter(o => o.isMesh && o.name.includes('|'))), ...site.children]) { o.updateMatrix(); o.matrixAutoUpdate = false; }
   window.tsuda3d = { setWalk, draw, setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
 }
 setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = 'この端末では3Dを表示できませんでした。別のブラウザでお試しください。'; } }, 30);
