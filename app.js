@@ -25,7 +25,7 @@ function start() {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  const canvas = renderer.domElement; canvas.tabIndex = 0; canvas.setAttribute('aria-label', '津田の宿 C棟の3Dモデル。ドラッグで見る向きを変えます'); root.prepend(canvas);
+  const canvas = renderer.domElement; canvas.tabIndex = 0; canvas.setAttribute('aria-label', tr('津田の宿 C棟の3Dモデル。ドラッグで見る向きを変えます')); root.prepend(canvas);
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .3, 2600);
 
   /* 形 */
@@ -118,7 +118,7 @@ function start() {
   const CUT = { all: [], f1: ['r1', 'f2', 'r2', 'near'], f2: ['r2', 'near'] }, CUTCAM = { f1: { p: [-5, 15.5, 21], t: [0, 0, 8.2] }, f2: { p: [-4.5, 15.5, 16], t: [0, 3.4, 6] } };
   const TAGS = { f1: [['リビング', 2.9, 1.6, 6.6], ['ダイニング', -2.5, 1.7, 6.8], ['キッチン', -2.4, 1.9, 4.2], ['浴室', -3.7, 1.7, 2], ['洗面', -1.3, 1.8, 2], ['トイレ', 1.85, 1.8, 1.6], ['玄関', 3.8, 1.5, 2.2], ['プール', -1.9, .8, 13.5], ['焚き火', 3.45, .9, 11.85], ['テラス', -2.35, 1.4, 10.1]], f2: [['寝室A', 2.7, 4.6, 6.6], ['寝室B', -2.7, 4.6, 6.6], ['トイレ', -4.3, 4.6, 4.2], ['廊下', -1.6, 4.3, 4.2], ['階段', 2.6, 3, 4.25]] };
   let tags = [];
-  const vs = $('[data-set=view]'); for (const k in VIEWS) { const b = document.createElement('button'); b.dataset.v = k; b.textContent = VIEWS[k].n; vs.append(b); }
+  const vs = $('[data-set=view]'); for (const k in VIEWS) { const b = document.createElement('button'); b.dataset.v = k; b.textContent = tr(VIEWS[k].n); vs.append(b); }
   function mark(set, v) { root.querySelectorAll(`[data-set=${set}] button`).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); }
 
   const orbit = new OrbitControls(camera, canvas); Object.assign(orbit, { enableDamping: !calm, dampingFactor: .08, minDistance: 3, maxDistance: 62, maxPolarAngle: 1.52, zoomSpeed: .7 });
@@ -130,10 +130,10 @@ function start() {
     const o = new THREE.Object3D(); const m = new THREE.Matrix4().lookAt(p, tgt, V(0, 1, 0)); o.quaternion.setFromRotationMatrix(m);
     look = !!v.look; orbit.enabled = false; camera.near = look ? .06 : .3; fovBase = v.f || 45;
     move = { a: camera.position.clone(), b: p, qa: camera.quaternion.clone(), qb: o.quaternion, fa: camera.fov, fb: fovBase, t: quick || calm ? 1 : 0, d: v.d || 1.5, tgt };
-    note.textContent = look ? `ドラッグで見まわす。${touch ? '2本指で拡大。' : ''}床を押すと移動、ドアを押すと開閉` : 'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です';
+    note.textContent = look ? tr('ドラッグで見まわす。') + (touch ? tr('2本指で拡大。') : '') + tr('床を押すと移動、ドアを押すと開閉') : tr('ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です');
   }
   let cutNow = 'all';
-  function setCut(k, cam = true, quick) { endTour(); endWalk(); cutNow = k; for (const g in fade) { fade[g].to = CUT[k].includes(g) ? 1 : 0; if (quick || calm) fade[g].t = fade[g].to + (fade[g].to ? -.001 : .001); } tags.forEach(t => t.el.remove()); tags = (TAGS[k] || []).map(([n, x, y, z]) => { const el = document.createElement('div'); el.className = 'tag'; el.textContent = n; $('.name').after(el); return { el, p: V(x, y, z) }; }); mark('cut', k); if (cam) { mark('view', ''); go(k === 'all' ? VIEWS.sea : CUTCAM[k], quick); if (k === 'all') mark('view', 'sea'); } }
+  function setCut(k, cam = true, quick) { endTour(); endWalk(); cutNow = k; for (const g in fade) { fade[g].to = CUT[k].includes(g) ? 1 : 0; if (quick || calm) fade[g].t = fade[g].to + (fade[g].to ? -.001 : .001); } tags.forEach(t => t.el.remove()); tags = (TAGS[k] || []).map(([n, x, y, z]) => { const el = document.createElement('div'); el.className = 'tag'; el.textContent = tr(n); $('.name').after(el); return { el, p: V(x, y, z) }; }); mark('cut', k); if (cam) { mark('view', ''); go(k === 'all' ? VIEWS.sea : CUTCAM[k], quick); if (k === 'all') mark('view', 'sea'); } }
   function setView(k, quick) { setCut('all', false, quick); go(VIEWS[k], quick); mark('view', k); if (VIEWS[k].look) mark('cut', ''); }
   root.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const s = b.closest('[data-set]').dataset.set; ({ time: setTime, cut: setCut, view: setView, walk: setWalk, tour: startTour })[s](b.dataset.v); if (b.scrollIntoView && s === 'view') b.scrollIntoView({ block: 'nearest', inline: 'center', behavior: calm ? 'auto' : 'smooth' }); });
 
@@ -173,13 +173,13 @@ function start() {
   function endTour() { // 止めた場所から、そのまま自分で操作できる
     if (!tour) return; const c = TOUR[tour.i]; tour = null; veil.classList.remove('on'); root.classList.remove('touring'); mark('tour', '');
     if (look) { e1.setFromQuaternion(camera.quaternion); yaw = aim.y = e1.y; pitch = aim.p = e1.x; aim.vy = aim.vp = 0; } else orbit.enabled = true;
-    if (c) fovBase = camera.fov; note.textContent = look ? 'ドラッグで見まわす。床を押すと移動、ドアを押すと開閉' : 'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です';
+    if (c) fovBase = camera.fov; note.textContent = look ? tr('ドラッグで見まわす。') + tr('床を押すと移動、ドアを押すと開閉') : tr('ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です');
   }
   function tourStep(dt) {
     tour.t += dt; if (tour.t > tour.s - .4 && tour.i < TOUR.length) veil.classList.add('on');
     if (tour.t >= tour.s) {
       if (tour.i + 1 >= TOUR.length) { const b = tour.back; endTour(); if (time !== b) setTime(b); setView('sea', true); return; }
-      const c = TOUR[++tour.i]; tour.t = 0; tour.s = c.s; look = !c.out; camera.near = look ? .06 : .3; if (time !== c.k) setTime(c.k); snap = true; veil.classList.remove('on'); note.textContent = `${c.n}（画面に触ると止まります）`;
+      const c = TOUR[++tour.i]; tour.t = 0; tour.s = c.s; look = !c.out; camera.near = look ? .06 : .3; if (time !== c.k) setTime(c.k); snap = true; veil.classList.remove('on'); note.textContent = tr(c.n) + tr('（画面に触ると止まります）');
     }
     const c = TOUR[tour.i]; if (!c) return; const r = Math.min(1, tour.t / tour.s), u = calm ? .5 : c.line ? r : r + Math.sin(r * 6.28318) * -.06; // ほぼ一定の速さで、始めと終わりだけゆるめる
     camera.position.set(...c.a.p).lerp(tmp.set(...c.b.p), u); at.set(...c.a.t).lerp(at2.set(...c.b.t), u); if (c.out) camera.position.sub(at).multiplyScalar(wide()).add(at); orbit.target.copy(at); camera.lookAt(at); camera.fov = c.f || 45;
@@ -202,7 +202,7 @@ function start() {
       const e = feet.clone().add(V(0, EYE, 0)); if (!here) go({ look: 1, p: e.toArray(), t: [0, 1.9, 5], f: 70 }); else fovBase = 70;
       back = 0; face = here ? yaw : 0; mark('view', ''); mark('cut', '');
     }
-    stick.hidden = false; mark('walk', k); note.textContent = `${touch ? 'スティック' : 'スティックか W A S D キー'}で歩く。ドラッグで見まわす。ドアは近づくと開く${k === 'tp' ? '。カメラは自動で追います' : ''}`;
+    stick.hidden = false; mark('walk', k); note.textContent = tr(touch ? 'スティック' : 'スティックか W A S D キー') + tr('で歩く。ドラッグで見まわす。ドアは近づくと開く') + (k === 'tp' ? tr('。カメラは自動で追います') : '');
   }
   function endWalk() { if (!mode) return; mode = null; go2.x = go2.z = 0; me.visible = false; stick.hidden = true; push.x = push.y = 0; knob.style.transform = ''; mark('walk', ''); }
   { let id = null; const at = e => { const r = stick.getBoundingClientRect(), R = r.width / 2 - 20, x = (e.clientX - r.left - r.width / 2) / R, y = (e.clientY - r.top - r.height / 2) / R, l = Math.max(1, Math.hypot(x, y)); push.x = x / l; push.y = y / l; knob.style.transform = `translate(${push.x * R}px,${push.y * R}px)`; };
@@ -303,4 +303,4 @@ function start() {
   for (const o of [...Object.values(G).flatMap(g => g.children.filter(o => o.isMesh && o.name.includes('|'))), ...site.children]) { o.updateMatrix(); o.matrixAutoUpdate = false; }
   window.tsuda3d = { startTour, TOUR, setWalk, draw, setTime, setCut, setView, go, renderer, scene, groups: G, THREE };
 }
-setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = 'この端末では3Dを表示できませんでした。別のブラウザでお試しください。'; } }, 30);
+setTimeout(() => { try { start(); } catch (err) { console.error(err); msg.textContent = tr('この端末では3Dを表示できませんでした。別のブラウザでお試しください。'); } }, 30);
