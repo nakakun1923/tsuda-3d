@@ -54,6 +54,32 @@ html,body{margin:0}
   </div>
   <div class="msg">3Dを組み立てています</div>
 </div>
+<script>
+/* ?lang=en で英語表示。日本語の文言をキーに引き、無いものは日本語のまま出す */
+window.tr = s => s;
+if (/[?&]lang=en(&|$)/.test(location.search)) {
+  const EN = {
+    '津田の宿 C棟 3D': 'Tsuda no Yado C in 3D', '津田の宿 C棟': 'Tsuda no Yado C', '3Dを組み立てています': 'Building the 3D model',
+    '時間帯': 'Time of day', '昼': 'Day', '夕': 'Dusk', '夜': 'Night',
+    '見せ方': 'Display', '外観': 'Exterior', '1階の中': 'Inside 1F', '2階の中': 'Inside 2F',
+    '歩く': 'Walk', '後ろから歩く': 'Walk (from behind)', '自動': 'Automatic', 'おまかせ': 'Guided tour', '視点': 'Viewpoint',
+    '歩くスティック。キーボードは W A S D': 'Walking stick. On a keyboard, use W A S D',
+    '海側': 'Sea side', '玄関側': 'Entrance side', '空から': 'From above', 'テラス': 'Terrace', 'リビング': 'Living room', 'ダイニング': 'Dining room', 'キッチン': 'Kitchen',
+    '洗面': 'Washroom', '玄関ホール': 'Entrance hall', '玄関': 'Entrance', '階段': 'Stairs', '寝室A': 'Bedroom A', '寝室B': 'Bedroom B', '浴室': 'Bathroom', 'トイレ': 'Toilet', '廊下': 'Hall', 'プール': 'Pool', '焚き火': 'Fire pit',
+    '海側の外観': 'The house from the sea', 'テラスとプール': 'Terrace and pool', '夜の焚き火': 'The fire pit at night', '夜の外観': 'The house at night',
+    '（画面に触ると止まります）': ' (touch the screen to stop)',
+    '津田の宿 C棟の3Dモデル。ドラッグで見る向きを変えます': '3D model of Tsuda no Yado C. Drag to change the view',
+    'ドラッグで見まわす。': 'Drag to look around. ', '2本指で拡大。': 'Pinch to zoom. ', '床を押すと移動、ドアを押すと開閉': 'Tap the floor to move, tap a door to open or close it',
+    'ドラッグで回転、拡大縮小もできます。寸法は写真からの推定です': 'Drag to rotate; you can also zoom. Dimensions are estimated from photos',
+    'スティック': 'Use the stick', 'スティックか W A S D キー': 'Use the stick or W A S D keys', 'で歩く。ドラッグで見まわす。ドアは近づくと開く': ' to walk. Drag to look around. Doors open as you approach', '。カメラは自動で追います': '. The camera follows you',
+    'この端末では3Dを表示できませんでした。別のブラウザでお試しください。': 'The 3D model could not be shown on this device. Please try another browser.'
+  };
+  window.tr = s => EN[s] ?? s;
+  document.documentElement.lang = 'en'; document.title = tr(document.title);
+  document.querySelectorAll('#tsuda [aria-label]').forEach(e => e.setAttribute('aria-label', tr(e.getAttribute('aria-label'))));
+  document.querySelectorAll('#tsuda .name, #tsuda button, #tsuda .msg').forEach(e => { e.textContent = tr(e.textContent); });
+}
+</script>
 <script type="module">
 /*APP*/
 </script>
